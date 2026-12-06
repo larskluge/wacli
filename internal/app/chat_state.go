@@ -48,7 +48,7 @@ func (a *App) AddChatStatePersistenceHandler(ctx context.Context) (func(), error
 			return
 		}
 		switch v := evt.(type) {
-		case *events.AppState, *events.Star, *events.DeleteForMe,
+		case *events.AppState, *events.Star, *events.DeleteForMe, *events.DeleteChat, *events.ClearChat,
 			*events.Archive, *events.UnarchiveChatsSetting, *events.Pin, *events.Mute, *events.MarkChatAsRead,
 			*events.Contact, *events.LabelEdit, *events.LabelAssociationChat, *events.LabelAssociationMessage:
 			a.handleAppStatePersistenceEvent(ctx, evt, nil)

@@ -50,6 +50,7 @@ var schemaMigrations = []migration{
 	{version: 32, name: "message receipt retrieval revisions", up: migrateReceiptRetrieval},
 	{version: 33, name: "ordered chat auto-unarchive", up: migrateChatAutoUnarchive},
 	{version: 34, name: "message contacts", up: migrateMessageContacts},
+	{version: 35, name: "chats deleted_at column", up: migrateChatDeletedAt},
 	{version: 40, name: "message content freshness timestamp", up: migrateMessageContentTimestamp},
 	{version: 41, name: "observed WhatsApp Lists", up: migrateLabels},
 	{version: 42, name: "group member labels", up: migrateMemberLabels},
@@ -135,7 +136,7 @@ func migrateDeliveryState(d *DB) error {
 			SELECT m.rowid AS id, c.unread_count AS n,
 				ROW_NUMBER() OVER (PARTITION BY chat_jid ORDER BY ts DESC, m.rowid DESC) AS pos
 			FROM chats c JOIN messages m ON m.chat_jid=c.jid
-			WHERE c.unread_count>0 AND ` + receiptContent + `
+			WHERE c.unread_count>0 AND ` + joinedToChats("m", receiptContent) + `
 		)
 		UPDATE messages SET counted_live=1 WHERE rowid IN (SELECT id FROM ranked WHERE pos<=n)`)
 	return err

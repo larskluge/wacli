@@ -70,8 +70,9 @@ func ChatDeleteTarget(jid types.JID) (types.JID, error) {
 // message, so anything after it stays, and refuses when the store holds a
 // message or an edit later than the time: the caller has not seen it. It also
 // refuses a phone number whose LID is unknown, which WhatsApp would delete only
-// in part. The local store keeps the chat, as it does when the chat is deleted
-// on the phone.
+// in part. It writes nothing to the store itself: WhatsApp hands the sent patch
+// back as a DeleteChat event, recorded like a delete made on the phone
+// (handleChatDeletionEvent).
 func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) (ChatDeleted, error) {
 	jid, err := ChatDeleteTarget(jid)
 	if err != nil {

@@ -582,7 +582,7 @@ func migrateLIDReplayState(tx *sql.Tx, lid, pn string) error {
 	// A newer phone snapshot can include messages still absent locally.
 	_, err = tx.Exec(`
 		WITH remaining AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid
-			WHERE `+receiptAnchor+` AND (ts > read_through_ts OR
+			WHERE `+joinedToChats("messages", receiptAnchor)+` AND (ts > read_through_ts OR
 				(ts = read_through_ts AND COALESCE(original_rowid,messages.rowid) > COALESCE(read_through_rowid,0))))
 		UPDATE chats SET unread_count=MIN(unread_count,n),
 			unread=(n>0 OR COALESCE((history_marked_at,history_marked_order)>(history_read_at,history_read_order),0)
@@ -600,7 +600,7 @@ func migrateLIDReplayState(tx *sql.Tx, lid, pn string) error {
 	}
 	// A receipt under one alias may already have its message under the other.
 	rows, err := tx.Query(`SELECT msg_id,ts,p.value->>0,p.value->>1 FROM chats c, json_each(c.pending_read_ids) p
-		JOIN messages ON chat_jid=c.jid AND msg_id=p.key WHERE c.jid=? AND `+resolvedReadAnchor, pn)
+		JOIN messages ON chat_jid=c.jid AND msg_id=p.key WHERE c.jid=? AND `+joinedToChats("messages", resolvedReadAnchor), pn)
 	if err != nil {
 		return err
 	}

@@ -123,7 +123,7 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			// Chat-state commands already register ordered app-state persistence.
 			if a.chatStateHandlers.Load() == 0 {
 				switch evt.(type) {
-				case *events.Archive, *events.UnarchiveChatsSetting, *events.MarkChatAsRead, *events.DeleteForMe, *events.Star:
+				case *events.Archive, *events.UnarchiveChatsSetting, *events.MarkChatAsRead, *events.DeleteForMe, *events.DeleteChat, *events.ClearChat, *events.Star:
 					// Write in dispatch order with the standalone writer's short busy timeout.
 					a.observeArchiveEvent(ctx, evt, false)
 					if err := a.persistAppStateEvent(ctx, evt, nil); err != nil {
@@ -192,7 +192,7 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			*events.CallOfferNotice, *events.CallRelayLatency, *events.CallTerminate, *events.CallReject:
 			lastEvent.Store(nowUTC().UnixNano())
 			a.handleLiveCallEvent(ctx, v)
-		case *events.AppState, *events.Star, *events.DeleteForMe,
+		case *events.AppState, *events.Star, *events.DeleteForMe, *events.DeleteChat, *events.ClearChat,
 			*events.Archive, *events.UnarchiveChatsSetting, *events.Pin, *events.Mute, *events.MarkChatAsRead,
 			*events.Contact, *events.LabelEdit, *events.LabelAssociationChat, *events.LabelAssociationMessage:
 			lastEvent.Store(nowUTC().UnixNano())
@@ -537,6 +537,8 @@ func (a *App) storeAppStateEvent(ctx context.Context, evt any) error {
 		err = a.handleStarEvent(ctx, v)
 	case *events.DeleteForMe:
 		err = a.handleDeleteForMeEvent(ctx, v)
+	case *events.DeleteChat, *events.ClearChat:
+		err = a.handleChatDeletionEvent(ctx, v)
 	case *events.Archive, *events.UnarchiveChatsSetting, *events.Pin, *events.Mute, *events.MarkChatAsRead:
 		err = a.handleChatStateEvent(ctx, v)
 	case *events.LabelEdit, *events.LabelAssociationChat, *events.LabelAssociationMessage:
@@ -554,7 +556,7 @@ func appStateCollectionsForEvent(evt any) []appstate.WAPatchName {
 	switch v := evt.(type) {
 	case *events.Archive, *events.UnarchiveChatsSetting, *events.Pin, *events.MarkChatAsRead:
 		return []appstate.WAPatchName{appstate.WAPatchRegularLow}
-	case *events.Mute, *events.Star, *events.DeleteForMe:
+	case *events.Mute, *events.Star, *events.DeleteForMe, *events.DeleteChat, *events.ClearChat:
 		return []appstate.WAPatchName{appstate.WAPatchRegularHigh}
 	case *events.LabelEdit, *events.LabelAssociationChat, *events.LabelAssociationMessage:
 		return []appstate.WAPatchName{appstate.WAPatchRegular}

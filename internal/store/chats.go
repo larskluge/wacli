@@ -235,11 +235,11 @@ func (d *DB) ApplyHistoryUnread(jid string, reported *uint32, marked bool, lates
 	// in that snapshot. Count it on only one side of the boundary.
 	snapshotMS := max(snapshotTS, int64(latest)) * 1000
 	result, err := d.sql.ExecContext(storeCtx(), `
-		WITH newer AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid WHERE `+receiptEligible+`
+		WITH newer AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid WHERE `+joinedToChats("messages", receiptEligible)+`
 			AND counted_live!=0 AND (ts,COALESCE(original_rowid,messages.rowid)) >
 				(COALESCE(read_through_ts,0),COALESCE(read_through_rowid,0))
 			AND (ts > ? OR (ts = ? AND ? AND msg_id NOT IN (SELECT value FROM json_each(?))))),
-		suffix AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid WHERE `+receiptEligible+`
+		suffix AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid WHERE `+joinedToChats("messages", receiptEligible)+`
 			AND (ts > read_through_ts OR (ts = read_through_ts AND COALESCE(original_rowid,messages.rowid) > COALESCE(read_through_rowid,0)))
 			AND (ts < ? OR (ts = ? AND (? OR msg_id IN (SELECT value FROM json_each(?))))))
 		INSERT INTO chats(jid, kind, unread, unread_count, history_unread_ts, history_unread_ids, history_covered_ts,
