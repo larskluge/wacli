@@ -45,6 +45,7 @@ const docsURL = "https://wacli.sh"
 type rootFlags struct {
 	storeDir   string
 	sessionDir string
+	socketDir  string
 	account    string
 	asJSON     bool
 	fullOutput bool
@@ -92,6 +93,7 @@ func newRootCmd() (*cobra.Command, *rootFlags) {
 
 	rootCmd.PersistentFlags().StringVar(&flags.storeDir, "store", "", "store directory (default: $WACLI_STORE_DIR, XDG state dir on Linux, or ~/.wacli)")
 	rootCmd.PersistentFlags().StringVar(&flags.sessionDir, "session-dir", "", "directory of session.db, the WhatsApp device session (default: $WACLI_SESSION_DIR, or the store directory)")
+	rootCmd.PersistentFlags().StringVar(&flags.socketDir, "socket-dir", "", "directory of .send.sock, the follow process's delegate socket (default: $WACLI_SOCKET_DIR, or the store directory)")
 	rootCmd.PersistentFlags().StringVar(&flags.account, "account", "", "named account from config.yaml")
 	rootCmd.PersistentFlags().BoolVar(&flags.asJSON, "json", false, "output JSON instead of human-readable text")
 	rootCmd.PersistentFlags().BoolVar(&flags.fullOutput, "full", false, "disable truncation in table output")
@@ -139,40 +141,41 @@ func writeRootError(flags rootFlags, err error) {
 }
 
 func newApp(ctx context.Context, flags *rootFlags, needLock bool, allowUnauthed bool) (*app.App, *lock.Lock, error) {
-	storeDir, sessionDir, err := resolveAppDirs(flags)
+	dirs, err := resolveAppDirs(flags)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	var lk *lock.Lock
 	if needLock {
-		lk, err = lock.AcquireWithTimeout(ctx, storeDir, flags.lockWait)
+		lk, err = lock.AcquireWithTimeout(ctx, dirs.store, flags.lockWait)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
-	return openStoreApp(flags, storeDir, sessionDir, lk, allowUnauthed)
+	return openStoreApp(flags, dirs, lk, allowUnauthed)
 }
 
 // newAppOrDelegate opens a writable app, or lets a running sync --follow do the
 // command while it holds the store lock. A nil app means the command is over:
 // return the error, which is nil when sync completed the command.
 func newAppOrDelegate(ctx context.Context, flags *rootFlags, run func(context.Context, error) error) (*app.App, *lock.Lock, error) {
-	storeDir, sessionDir, err := resolveAppDirs(flags)
+	dirs, err := resolveAppDirs(flags)
 	if err != nil {
 		return nil, nil, err
 	}
-	lk, err := delegate.AcquireOrDelegate(ctx, storeDir, flags.lockWait, run)
+	lk, err := delegate.AcquireOrDelegate(ctx, dirs.store, dirs.socket, flags.lockWait, run)
 	if lk == nil {
 		return nil, nil, err
 	}
-	return openStoreApp(flags, storeDir, sessionDir, lk, false)
+	return openStoreApp(flags, dirs, lk, false)
 }
 
-func openStoreApp(flags *rootFlags, storeDir, sessionDir string, lk *lock.Lock, allowUnauthed bool) (*app.App, *lock.Lock, error) {
+func openStoreApp(flags *rootFlags, dirs appDirs, lk *lock.Lock, allowUnauthed bool) (*app.App, *lock.Lock, error) {
 	a, err := app.New(app.Options{
-		StoreDir:      storeDir,
-		SessionDir:    sessionDir,
+		StoreDir:      dirs.store,
+		SessionDir:    dirs.session,
+		SocketDir:     dirs.socket,
 		Version:       effectiveVersion(),
 		JSON:          flags.asJSON,
 		Events:        out.NewEventWriter(os.Stderr, flags.events),
@@ -209,15 +212,24 @@ func connectAuthenticated(ctx context.Context, a *app.App) error {
 	return a.Connect(ctx, false, nil)
 }
 
-// resolveAppDirs returns the store directory and the session directory.
-func resolveAppDirs(flags *rootFlags) (storeDir, sessionDir string, err error) {
-	if storeDir, err = resolveStoreDir(flags); err != nil {
-		return "", "", err
+// appDirs are the directories an app uses. The session and the delegate socket
+// are in the store directory unless a flag or its variable names another.
+type appDirs struct{ store, session, socket string }
+
+func resolveAppDirs(flags *rootFlags) (appDirs, error) {
+	store, err := resolveStoreDir(flags)
+	if err != nil {
+		return appDirs{}, err
 	}
-	if sessionDir, err = resolveSessionDir(flags, storeDir); err != nil {
-		return "", "", err
+	session, err := resolveSessionDir(flags, store)
+	if err != nil {
+		return appDirs{}, err
 	}
-	return storeDir, sessionDir, nil
+	socket, err := resolveSocketDir(flags, store)
+	if err != nil {
+		return appDirs{}, err
+	}
+	return appDirs{store: store, session: session, socket: socket}, nil
 }
 
 func resolveStoreDir(flags *rootFlags) (string, error) {
@@ -276,6 +288,30 @@ func resolveSessionDir(flags *rootFlags, storeDir string) (string, error) {
 		return "", fmt.Errorf("--session-dir (or $%s) and --account cannot be combined", config.EnvSessionDir)
 	}
 	return filepath.Abs(sessionDir)
+}
+
+// resolveSocketDir returns the directory of .send.sock, the follow process's
+// delegate socket: --socket-dir, else $WACLI_SOCKET_DIR, else the store
+// directory. The follow process listens there and every other invocation dials
+// there, so both must be given the same directory. A named account keeps its
+// socket in its own store, so neither override combines with --account.
+func resolveSocketDir(flags *rootFlags, storeDir string) (string, error) {
+	socketDir := ""
+	account := ""
+	if flags != nil {
+		socketDir = flags.socketDir
+		account = strings.TrimSpace(flags.account)
+	}
+	if socketDir == "" {
+		socketDir = os.Getenv(config.EnvSocketDir)
+	}
+	if socketDir == "" {
+		return storeDir, nil
+	}
+	if account != "" {
+		return "", fmt.Errorf("--socket-dir (or $%s) and --account cannot be combined", config.EnvSocketDir)
+	}
+	return filepath.Abs(socketDir)
 }
 
 func (f *rootFlags) isReadOnly() bool {

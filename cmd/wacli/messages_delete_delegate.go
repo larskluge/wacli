@@ -113,11 +113,11 @@ func bindDelegatedDelete(ctx context.Context, flags *rootFlags, chat, id, sender
 	if err := validateExactMessageID(id); err != nil {
 		return sendDelegateRequest{}, err
 	}
-	storeDir, sessionDir, err := resolveAppDirs(flags)
+	dirs, err := resolveAppDirs(flags)
 	if err != nil {
 		return sendDelegateRequest{}, err
 	}
-	view, err := app.New(app.Options{StoreDir: storeDir, SessionDir: sessionDir, Version: effectiveVersion(), ReadOnly: true})
+	view, err := app.New(app.Options{StoreDir: dirs.store, SessionDir: dirs.session, Version: effectiveVersion(), ReadOnly: true})
 	if err != nil {
 		return sendDelegateRequest{}, fmt.Errorf("read local store: %w; message %s was not deleted", err, id)
 	}

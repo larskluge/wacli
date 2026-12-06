@@ -94,6 +94,36 @@ func TestLockWaitHandsCommandsToRunningSync(t *testing.T) {
 	}
 }
 
+// The lock is in the store and the socket in its own directory: a command that
+// waits must watch the first and dial the second.
+func TestLockWaitReachesSyncInSocketDir(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	storeDir := lockedDelegateStore(t)
+	socketDir := shortPresenceDelegateStoreDir(t)
+	var requests atomic.Int32
+	stop, err := startSendDelegateServerForStore(t.Context(), socketDir, sendSpacing{}, func(context.Context, sendDelegateRequest) (sendDelegateResponse, error) {
+		requests.Add(1)
+		return sendDelegateResponse{OK: true}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	flags := &rootFlags{storeDir: storeDir, socketDir: socketDir, timeout: 5 * time.Second, lockWait: 5 * time.Second}
+	started := time.Now()
+	a, lk, err := newAppOrDelegate(t.Context(), flags, func(ctx context.Context, lockErr error) error {
+		_, _, err := tryDelegateSend(ctx, flags, lockErr, sendDelegateRequest{Kind: "text"})
+		return err
+	})
+	if a != nil || err != nil || requests.Load() != 1 {
+		closeApp(a, lk)
+		t.Fatalf("app=%v err=%v requests=%d, want one delegated request", a != nil, err, requests.Load())
+	}
+	if elapsed := time.Since(started); elapsed >= flags.lockWait {
+		t.Fatalf("waited %s for a lock that sync keeps", elapsed)
+	}
+}
+
 func TestLockWaitUsesSyncThatBecomesReady(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
 	storeDir := lockedDelegateStore(t)

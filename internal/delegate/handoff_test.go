@@ -73,7 +73,7 @@ func TestHandoffSingleConnection(t *testing.T) {
 				}
 			}
 			refusal := errors.New("unsupported")
-			lk, err := AcquireOrDelegate(ctx, dir, 3*time.Second, func(ctx context.Context, locked error) error {
+			lk, err := AcquireOrDelegate(ctx, dir, dir, 3*time.Second, func(ctx context.Context, locked error) error {
 				conn := ReadyConn(ctx)
 				if conn == nil || !lock.IsLocked(locked) {
 					return errors.New("missing handoff")
@@ -129,7 +129,7 @@ func TestHandoffShortWaitWithoutListener(t *testing.T) {
 	defer lk.Release()
 	start := time.Now()
 	calls := 0
-	got, err := AcquireOrDelegate(t.Context(), dir, 50*time.Millisecond, func(context.Context, error) error {
+	got, err := AcquireOrDelegate(t.Context(), dir, dir, 50*time.Millisecond, func(context.Context, error) error {
 		calls++
 		return nil
 	})

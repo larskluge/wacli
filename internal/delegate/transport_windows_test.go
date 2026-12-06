@@ -30,7 +30,7 @@ func TestBusyPipeRespectsLockWait(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	calls := 0
-	lk, err := AcquireOrDelegate(ctx, dir, 50*time.Millisecond, func(context.Context, error) error {
+	lk, err := AcquireOrDelegate(ctx, dir, dir, 50*time.Millisecond, func(context.Context, error) error {
 		calls++
 		return nil
 	})

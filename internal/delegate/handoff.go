@@ -21,16 +21,18 @@ type RequireLock struct{ Cause error }
 func (e *RequireLock) Error() string { return e.Cause.Error() }
 func (e *RequireLock) Unwrap() error { return e.Cause }
 
-// AcquireOrDelegate uses one connection for readiness and the request. The
+// AcquireOrDelegate takes the lock in storeDir, or hands the command to the
+// sync process listening in socketDir, which is storeDir unless --socket-dir
+// names another. It uses one connection for readiness and the request. The
 // lock budget bounds dialing only. Once connected the original command
 // context owns the operation, including queue time and the reply.
-func AcquireOrDelegate(ctx context.Context, dir string, wait time.Duration, run func(context.Context, error) error) (*lock.Lock, error) {
+func AcquireOrDelegate(ctx context.Context, storeDir, socketDir string, wait time.Duration, run func(context.Context, error) error) (*lock.Lock, error) {
 	var result error
 	var handled bool
 	var direct *RequireLock
-	lk, err := lock.AcquireUnless(ctx, dir, wait, func(waitCtx context.Context, locked error) bool {
+	lk, err := lock.AcquireUnless(ctx, storeDir, wait, func(waitCtx context.Context, locked error) bool {
 		dialCtx, cancel := context.WithTimeout(waitCtx, 250*time.Millisecond)
-		conn, err := Dial(dialCtx, dir)
+		conn, err := Dial(dialCtx, socketDir)
 		cancel()
 		if err != nil {
 			return false
