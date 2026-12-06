@@ -121,6 +121,14 @@ type Message struct {
 	Buttons            sql.NullString
 }
 
+type MessageContact struct {
+	ChatJid     string
+	MsgID       string
+	Position    int64
+	DisplayName sql.NullString
+	Vcard       sql.NullString
+}
+
 type MessageLocalMediaAlias struct {
 	ChatJid      string
 	MsgID        string
