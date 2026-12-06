@@ -82,6 +82,7 @@ Back up the store before upgrading. Routine upgrades reuse the paired session.
 
 - See [Accounts](accounts.md) for platform defaults, the legacy Linux path and overrides.
 - The store contains `session.db` (whatsmeow keys), `wacli.db` (messages + FTS), `media/`, and a `LOCK` file. See [Spec](spec.md#storage-layout) for the layout.
+- `--session-dir DIR` or `WACLI_SESSION_DIR` puts `session.db` in a directory of its own; everything else stays in the store. It cannot be combined with `--account`.
 - Permissions are owner-only (`0700` on the directory, `0600` on files). Do not relax these — they protect your WhatsApp session keys.
 
 ## Related pages

@@ -6,7 +6,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -278,7 +277,11 @@ func newAuthStatusCmd(flags *rootFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				authed, linkedJID, err := readOnlyAuthStatus(storeDir)
+				sessionDir, err := resolveSessionDir(flags, storeDir)
+				if err != nil {
+					return err
+				}
+				authed, linkedJID, err := readOnlyAuthStatus(storeDir, appPkg.SessionPath(sessionDir))
 				if err != nil {
 					return err
 				}
@@ -372,7 +375,7 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			if revoked {
-				if err := wa.DeleteLocalSession(ctx, filepath.Join(a.StoreDir(), "session.db")); err != nil {
+				if err := wa.DeleteLocalSession(ctx, a.SessionPath()); err != nil {
 					return err
 				}
 				if err := appPkg.ClearSessionRevoked(a.StoreDir()); err != nil {

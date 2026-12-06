@@ -17,8 +17,18 @@ import (
 
 func TestAuthLogoutClearsRevokedSessionOffline(t *testing.T) {
 	dir := t.TempDir()
+	testAuthLogoutClearsRevokedSessionOffline(t, dir, dir)
+}
+
+// The session to clear is the one in --session-dir, not one beside wacli.db.
+func TestAuthLogoutClearsRevokedSessionInSessionDir(t *testing.T) {
+	testAuthLogoutClearsRevokedSessionOffline(t, t.TempDir(), t.TempDir())
+}
+
+func testAuthLogoutClearsRevokedSessionOffline(t *testing.T, dir, sessionDir string) {
+	t.Helper()
 	ctx := context.Background()
-	sessions, err := sqlstore.New(ctx, "sqlite3", "file:"+filepath.Join(dir, "session.db")+"?_foreign_keys=on", nil)
+	sessions, err := sqlstore.New(ctx, "sqlite3", "file:"+filepath.Join(sessionDir, "session.db")+"?_foreign_keys=on", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +59,7 @@ func TestAuthLogoutClearsRevokedSessionOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := captureRootStdout(t, func() {
-		if err := execute([]string{"--store", dir, "--timeout", "2s", "--json", "auth", "logout"}); err != nil {
+		if err := execute([]string{"--store", dir, "--session-dir", sessionDir, "--timeout", "2s", "--json", "auth", "logout"}); err != nil {
 			t.Fatalf("offline logout: %v", err)
 		}
 	})
@@ -57,7 +67,7 @@ func TestAuthLogoutClearsRevokedSessionOffline(t *testing.T) {
 		t.Fatalf("output: %s", output)
 	}
 
-	sessions, err = sqlstore.New(ctx, "sqlite3", "file:"+filepath.Join(dir, "session.db")+"?_foreign_keys=on", nil)
+	sessions, err = sqlstore.New(ctx, "sqlite3", "file:"+filepath.Join(sessionDir, "session.db")+"?_foreign_keys=on", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

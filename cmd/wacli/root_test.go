@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -164,5 +165,71 @@ func TestOpenLiveAppReleasesLockWhenUnauthenticated(t *testing.T) {
 	}
 	if err := next.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The commands a running sync can take open the app on a path of their own.
+func TestNewAppOrDelegateUsesSessionDir(t *testing.T) {
+	t.Setenv("WACLI_READONLY", "")
+	flags := &rootFlags{storeDir: t.TempDir(), sessionDir: t.TempDir()}
+	a, lk, err := newAppOrDelegate(t.Context(), flags, func(context.Context, error) error {
+		t.Error("delegated with the store lock free")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeApp(a, lk)
+	if got, want := a.SessionPath(), filepath.Join(flags.sessionDir, "session.db"); got != want {
+		t.Fatalf("SessionPath = %q, want %q", got, want)
+	}
+}
+
+func TestResolveSessionDirDefaultsToStoreDir(t *testing.T) {
+	t.Setenv(config.EnvSessionDir, "")
+	storeDir := t.TempDir()
+	got, err := resolveSessionDir(&rootFlags{}, storeDir)
+	if err != nil {
+		t.Fatalf("resolveSessionDir: %v", err)
+	}
+	if got != storeDir {
+		t.Fatalf("sessionDir = %q, want the store dir %q", got, storeDir)
+	}
+}
+
+func TestResolveSessionDirEnv(t *testing.T) {
+	envDir := filepath.Join(t.TempDir(), "env-session")
+	t.Setenv(config.EnvSessionDir, envDir)
+	got, err := resolveSessionDir(&rootFlags{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("resolveSessionDir: %v", err)
+	}
+	if got != envDir {
+		t.Fatalf("sessionDir = %q, want %q", got, envDir)
+	}
+}
+
+func TestResolveSessionDirFlagBeatsEnv(t *testing.T) {
+	t.Setenv(config.EnvSessionDir, filepath.Join(t.TempDir(), "env-session"))
+	flagDir := filepath.Join(t.TempDir(), "flag-session")
+	got, err := resolveSessionDir(&rootFlags{sessionDir: flagDir}, t.TempDir())
+	if err != nil {
+		t.Fatalf("resolveSessionDir: %v", err)
+	}
+	if got != flagDir {
+		t.Fatalf("sessionDir = %q, want %q", got, flagDir)
+	}
+}
+
+func TestResolveSessionDirAccountConflict(t *testing.T) {
+	t.Setenv(config.EnvSessionDir, "")
+	_, err := resolveSessionDir(&rootFlags{sessionDir: "/tmp/wacli-session", account: "work"}, "/tmp/wacli")
+	if err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("resolveSessionDir error = %v, want conflict", err)
+	}
+	t.Setenv(config.EnvSessionDir, "/tmp/wacli-session")
+	_, err = resolveSessionDir(&rootFlags{account: "work"}, "/tmp/wacli")
+	if err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("resolveSessionDir env error = %v, want conflict", err)
 	}
 }
