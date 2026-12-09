@@ -1,6 +1,6 @@
 # chats
 
-Read when: listing known chats, filtering chat state, archiving/pinning/muting/marking chats, deleting a one-to-one chat from WhatsApp, or pruning stale local chat rows.
+Read when: listing known chats, filtering chat state, archiving/pinning/muting/marking chats, deleting a one-to-one chat from WhatsApp, blocking a contact or leaving a group through a running sync, or pruning stale local chat rows.
 
 `wacli chats` reads chat rows from `wacli.db`. It can use session-backed PN/LID mappings to make historical `@lid` chat rows display as phone-number chats when possible. State commands normally send WhatsApp app-state patches through the authenticated session and update the local index after WhatsApp accepts the change. Explicit receipt mode uses the independent network receipt path described below.
 
@@ -66,6 +66,35 @@ A chat deleted or cleared on the phone or another linked device reaches the stor
 - Every stored message of the chat at or before the action's message range end (its last message's time, else the action's own time) gets `deleted_at`, the action's time, and `deletion_reason` `chat_deleted` or `chat_cleared`, under the chat's phone-number and LID forms alike. A message already deleted keeps its own deletion, and a later one stays, as it does on the phone.
 - A deleted chat also gets `chats.deleted_at`, the action's time, unless the store already holds a message later than that: a full app-state sync hands over old deletes too. A cleared chat keeps its row as it was.
 - A message later than `chats.deleted_at` stored in that chat clears it again: the chat is back on the phone. Reactions, content-free `(message)` system rows and deleted rows do not count.
+
+## Blocking a contact and leaving a group
+
+No command does these. A program that talks to a running `sync --follow` process's delegate socket sends them as the kinds `block` and `leave_group`, and they go out on that process's connection. Both are wire requests like sends: they wait in the serialized delegate queue, are paced by `--send-spacing`, and share the caller's `timeout_ms`. A sync process started by an older version answers `unsupported send kind "block"` (or `"leave_group"`) and changes nothing; restart it after upgrading.
+
+Each answer is one JSON object with no envelope, and `code` says how it went. A refusal, `ok:false` with a `code`, changed nothing on WhatsApp, and its `error` begins with the code. `ok:false` with no `code` is a failure, and its `error` says what is known: `so nothing was sent` (sync is not connected), `WhatsApp refused it, so nothing changed`, or `may still have gone through; check before retrying` (no answer from WhatsApp, or the caller's deadline passed after dispatch).
+
+`block` blocks or unblocks a user. `jid` is a phone-number JID or its `@lid` form, never a name or a bare number, and `block` is required, `true` or `false`:
+
+```json
+{"version":1,"kind":"block","jid":"15551234567@s.whatsapp.net","block":true,"timeout_ms":30000}
+```
+
+WhatsApp answers the change with the account's blocklist, and the answer reports the user's state in it, found under either form of the JID:
+
+- `{"ok":true,"code":"blocked","jid":"15551234567@s.whatsapp.net","blocked":true}`, or for `"block":false`, `{"ok":true,"code":"unblocked","jid":"15551234567@s.whatsapp.net","blocked":false}`.
+- `{"ok":false,"code":"not_applied","jid":"15551234567@s.whatsapp.net","blocked":false,"error":"not_applied: …"}`: WhatsApp took the request, but its blocklist shows the user in the other state, which `blocked` gives.
+- Refusals: `not_found`, the number is not on WhatsApp; `invalid_request`, `jid` or `block` is missing or malformed.
+
+`leave_group` leaves a group. `jid` is a group JID ending in `@g.us`:
+
+```json
+{"version":1,"kind":"leave_group","jid":"120363000000000001@g.us","timeout_ms":30000}
+```
+
+It asks WhatsApp for the group first, a read, because the answer to a leave says neither whether the group exists nor whether this account is in it:
+
+- `{"ok":true,"code":"left","jid":"120363000000000001@g.us"}`. The group is then marked left in `wacli.db`, as `groups leave` does; when that write fails, the answer adds a `store_warning` saying so.
+- Refusals: `not_found`, WhatsApp has no such group; `not_a_member`, this account is not in it; `invalid_request`, `jid` is missing or not a group JID. A lookup that fails otherwise is a failure whose `error` says the group was not left.
 
 ## Read receipts
 
