@@ -10,6 +10,7 @@ Read when: building a local analytics, search, CRM, or agent-side companion tool
 - Use `--events` for line-delimited lifecycle events from long-running `auth`, `sync`, and `history backfill` commands.
 - Use `sync --webhook` for live-message delivery to another process or service.
 - Use a read-only SQLite connection to `<store>/wacli.db` for local analytics that need joins, cursors, or incremental scans.
+- A write integration can send the account-changing requests `block` ([contacts](contacts.md)) and `leave_group` ([groups](groups.md)) on a running sync's delegation socket. They carry `confirm: true`, the delegated form of the commands' `--confirm`, and are refused without it.
 
 Prefer the CLI or webhook when possible. Direct SQLite reads are powerful, but the schema can evolve between releases.
 
