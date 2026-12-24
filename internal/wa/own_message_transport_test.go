@@ -158,29 +158,18 @@ func (s transportSync) deliver(t *testing.T, ctx context.Context, id string, nod
 	}
 }
 
-func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.Context, transportSync) error) {
+// connect connects cli to an in-process peer over the real Noise XX/WebSocket
+// transport until disconnect. answer sees every node the client sends.
+func (fixture transportFixture) connect(t *testing.T, ctx context.Context, cli *whatsmeow.Client, answer func(*ownTransportNoise, *waBinary.Node) error) (peer *ownTransportNoise, disconnect func()) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	a, err := app.New(app.Options{StoreDir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	if err := a.OpenWA(); err != nil {
-		t.Fatal(err)
-	}
-	cli := wa.RawClient(a.WA().(*wa.Client))
 	cli.EnableAutoReconnect = false
 	peers := make(chan *ownTransportNoise, 1)
-	receipts := make(chan string, 32)
 	disconnected := make(chan struct{}, 1)
 	handler := cli.AddEventHandler(func(evt any) {
 		if _, ok := evt.(*events.Disconnected); ok {
 			disconnected <- struct{}{}
 		}
 	})
-	defer cli.RemoveEventHandler(handler)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
@@ -199,46 +188,68 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 			if err != nil {
 				return
 			}
-			if node.Tag == "receipt" {
-				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" {
-					t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
-				}
-				if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
-					return
-				}
-				receipts <- fmt.Sprint(node.Attrs["id"])
-			}
-			if node.Tag == "iq" {
-				response := waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "type": "result", "from": types.ServerJID}}
-				if collection, ok := node.GetOptionalChildByTag("sync", "collection"); ok {
-					response.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
-				}
-				if err := peer.write(ctx, response); err != nil {
-					return
-				}
+			if err := answer(peer, node); err != nil {
+				return
 			}
 		}
 	}))
-	defer server.Close()
 	cli.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL: "ws" + strings.TrimPrefix(server.URL, "http"), BaseURL: server.URL}
 	cli.SetWebsocketHTTPClient(server.Client())
 	if err := cli.ConnectContext(ctx); err != nil {
+		server.Close()
 		t.Fatal(err)
 	}
-	var peer *ownTransportNoise
 	select {
 	case peer = <-peers:
 	case <-ctx.Done():
 		t.Fatalf("wait for synthetic peer: %v", ctx.Err())
 	}
-	defer func() {
+	return peer, func() {
 		_ = peer.conn.Close(websocket.StatusNormalClosure, "proof complete")
 		select {
 		case <-disconnected:
 		case <-time.After(5 * time.Second):
 			t.Error("SDK did not drain disconnect")
 		}
-	}()
+		server.Close()
+		cli.RemoveEventHandler(handler)
+	}
+}
+
+func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.Context, transportSync) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	a, err := app.New(app.Options{StoreDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.OpenWA(); err != nil {
+		t.Fatal(err)
+	}
+	cli := wa.RawClient(a.WA().(*wa.Client))
+	receipts := make(chan string, 32)
+	peer, disconnect := fixture.connect(t, ctx, cli, func(peer *ownTransportNoise, node *waBinary.Node) error {
+		if node.Tag == "receipt" {
+			if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" {
+				t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
+			}
+			if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
+				return err
+			}
+			receipts <- fmt.Sprint(node.Attrs["id"])
+		}
+		if node.Tag == "iq" {
+			response := waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "type": "result", "from": types.ServerJID}}
+			if collection, ok := node.GetOptionalChildByTag("sync", "collection"); ok {
+				response.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
+			}
+			return peer.write(ctx, response)
+		}
+		return nil
+	})
+	defer disconnect()
 	_, err = a.Sync(ctx, app.SyncOptions{
 		Mode:         app.SyncModeOnce,
 		IdleExit:     20 * time.Millisecond,

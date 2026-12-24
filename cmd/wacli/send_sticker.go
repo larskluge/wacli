@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
-	"time"
 
-	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
@@ -36,74 +34,55 @@ type webPStickerMetadata struct {
 	animated bool
 }
 
-func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, opts sendStickerOptions) (sendFileOutcome, error) {
-	data, err := readSendFileData(filePath)
+// uploadSticker checks a sticker, uploads it and builds its message. A sticker is
+// small enough to be read whole.
+func uploadSticker(ctx context.Context, a sendApp, to types.JID, filePath string, opts sendStickerOptions) (uploadedMedia, error) {
+	data, err := readStickerData(filePath)
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 	meta, err := validateWebPSticker(data)
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 
 	// Quote before uploading, as file sends do.
-	replyContext, err := buildReplyContextInfo(ctx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
+	quote, err := buildReplyContextInfo(ctx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 	uploadType, err := wa.MediaTypeFromString("sticker")
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 	up, err := a.WA().Upload(ctx, data, uploadType)
 	if err != nil {
-		return sendFileOutcome{}, err
-	}
-	msg := newStickerMessage(up, replyContext, meta)
-
-	id, err := a.WA().SendProtoMessage(ctx, to, msg)
-	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 
-	now := time.Now().UTC()
 	name := filepath.Base(filePath)
-	chatName := a.WA().ResolveChatName(ctx, to, "")
-	var storeErr error
-	if err := a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now); err != nil {
-		storeErr = fmt.Errorf("chat update: %w", err)
-	}
-	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
-		ChatJID:         to.String(),
-		ChatName:        chatName,
-		MsgID:           id,
-		SenderJID:       "",
-		SenderName:      "me",
-		Timestamp:       now,
-		FromMe:          true,
-		MediaType:       "sticker",
-		Filename:        name,
-		MimeType:        sendStickerMIME,
-		DirectPath:      up.DirectPath,
-		MediaKey:        up.MediaKey,
-		FileSHA256:      up.FileSHA256,
-		FileEncSHA256:   up.FileEncSHA256,
-		FileLength:      up.FileLength,
-		QuotedMsgID:     replyContext.GetStanzaID(),
-		QuotedSenderJID: canonicalOutboundQuoteSender(ctx, a.WA(), replyContext.GetParticipant()),
-	}); err != nil {
-		storeErr = errors.Join(storeErr, fmt.Errorf("message update: %w", err))
-	}
-
-	return sendFileOutcome{
-		id: id,
+	return uploadedMedia{
+		message:   newStickerMessage(up, quote, meta),
+		upload:    up,
+		mediaType: "sticker",
+		mimeType:  sendStickerMIME,
+		name:      name,
+		quote:     quote,
 		meta: map[string]string{
 			"name":      name,
 			"mime_type": sendStickerMIME,
 			"media":     "sticker",
 		},
-		storeWarning: storeErr,
 	}, nil
+}
+
+func readStickerData(filePath string) ([]byte, error) {
+	file, err := openOutboundMedia(filePath, maxAnimatedStickerByte)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.NewSectionReader(file, 0, file.size()))
 }
 
 func newStickerMessage(up whatsmeow.UploadResponse, info *waProto.ContextInfo, meta webPStickerMetadata) *waProto.Message {

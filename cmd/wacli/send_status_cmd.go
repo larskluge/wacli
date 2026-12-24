@@ -73,7 +73,7 @@ func newSendStatusCmd(flags *rootFlags) *cobra.Command {
 			if err := connectAuthenticated(ctx, a); err != nil {
 				return err
 			}
-			resp, err := executeDelegatedStatus(ctx, a, req)
+			resp, err := sendRequestedStatus(ctx, a, req)
 			if err != nil {
 				return err
 			}
@@ -100,6 +100,19 @@ func validateStatusRequest(req sendDelegateRequest) error {
 	return err
 }
 
+func sendRequestedStatus(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
+	if !uploadsMedia(req) {
+		return executeDelegatedStatus(ctx, a, req)
+	}
+	send, err := uploadRequestedMedia(ctx, a, req, reconnectForSend(a))
+	if err != nil {
+		return sendDelegateResponse{}, err
+	}
+	return send(ctx)
+}
+
+// executeDelegatedStatus sends a text status. A media status is an upload first:
+// uploadRequestedMedia.
 func executeDelegatedStatus(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
 	if err := validateStatusRequest(req); err != nil {
 		return sendDelegateResponse{}, err
@@ -107,14 +120,9 @@ func executeDelegatedStatus(ctx context.Context, a *app.App, req sendDelegateReq
 	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 		return sendDelegateResponse{}, err
 	}
-	operation := func(ctx context.Context) (sendDelegateResponse, error) { return sendStatus(ctx, a, req) }
-	var resp sendDelegateResponse
-	var err error
-	if req.File != "" {
-		resp, err = runFileSendOperation(ctx, reconnectForSend(a), req.File, operation)
-	} else {
-		resp, err = runSendOperation(ctx, reconnectForSend(a), operation)
-	}
+	resp, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (sendDelegateResponse, error) {
+		return sendTextStatus(ctx, a, req)
+	})
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
@@ -122,22 +130,8 @@ func executeDelegatedStatus(ctx context.Context, a *app.App, req sendDelegateReq
 	return resp, nil
 }
 
-func sendStatus(ctx context.Context, a sendApp, req sendDelegateRequest) (sendDelegateResponse, error) {
-	if err := validateStatusRequest(req); err != nil {
-		return sendDelegateResponse{}, err
-	}
+func sendTextStatus(ctx context.Context, a sendApp, req sendDelegateRequest) (sendDelegateResponse, error) {
 	resp := sendDelegateResponse{OK: true, Sent: true, To: types.StatusBroadcastJID.String()}
-	if req.File != "" {
-		res, err := sendFile(ctx, a, types.StatusBroadcastJID, req.File, sendFileOptions{caption: req.Message, mimeOverride: req.MIME})
-		if err != nil {
-			return sendDelegateResponse{}, err
-		}
-		resp.ID, resp.File = res.id, res.meta
-		if res.storeWarning != nil {
-			resp.StoreWarning = res.storeWarning.Error()
-		}
-		return resp, nil
-	}
 	msg, err := buildStatusTextMessage(req.Message, statusTextOptions{BackgroundColor: req.StatusBackground, Font: req.StatusFont})
 	if err != nil {
 		return sendDelegateResponse{}, err

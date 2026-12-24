@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,10 +34,15 @@ type fakeSendFileWA struct {
 	sent       *waProto.Message
 }
 
-func (f *fakeSendFileWA) Upload(_ context.Context, data []byte, _ whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+func (f *fakeSendFileWA) Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	return f.UploadReader(ctx, bytes.NewReader(data), mediaType)
+}
+
+func (f *fakeSendFileWA) UploadReader(_ context.Context, plaintext io.Reader, _ whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	// Preserve real content identity across the fake upload/store boundary.
-	hash := sha256.Sum256(data)
-	return whatsmeow.UploadResponse{FileSHA256: hash[:], FileLength: uint64(len(data))}, nil
+	hash := sha256.New()
+	size, err := io.Copy(hash, plaintext)
+	return whatsmeow.UploadResponse{FileSHA256: hash.Sum(nil), FileLength: uint64(size)}, err
 }
 
 func (f *fakeSendFileWA) SendProtoMessage(_ context.Context, to types.JID, msg *waProto.Message) (types.MessageID, error) {
@@ -422,10 +428,10 @@ func TestDelegatedVoiceNoteWarningKeepsSyncEventsNDJSON(t *testing.T) {
 
 			var resp sendDelegateResponse
 			stderr := captureRootStderr(t, func() {
-				resp, err = executeDelegatedFile(context.Background(), a, req)
+				resp, err = sendRequestedMedia(context.Background(), a, req)
 			})
 			if err != nil {
-				t.Fatalf("executeDelegatedFile: %v", err)
+				t.Fatalf("sendRequestedMedia: %v", err)
 			}
 			if resp.VoiceWarning != warning {
 				t.Fatalf("voice_warning = %q, want %q for the sender", resp.VoiceWarning, warning)

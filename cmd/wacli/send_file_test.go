@@ -64,7 +64,7 @@ func TestDetectSendFileMIMEUsesAudioMP4ForM4A(t *testing.T) {
 	}
 }
 
-func TestReadSendFileDataRejectsOversizedFile(t *testing.T) {
+func TestOutboundMediaRejectsOversizedFile(t *testing.T) {
 	path := t.TempDir() + "/huge.bin"
 	if err := fsutil.WritePrivateFile(path, nil); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -73,7 +73,7 @@ func TestReadSendFileDataRejectsOversizedFile(t *testing.T) {
 		t.Fatalf("Truncate: %v", err)
 	}
 
-	_, err := readSendFileData(path)
+	_, err := readOutboundFile(path, maxSendFileSize)
 	if err == nil || !strings.Contains(err.Error(), "file too large") {
 		t.Fatalf("expected file too large error, got %v", err)
 	}
@@ -364,10 +364,11 @@ func TestNewImageMessageAttachesDimensionsAndThumbnail(t *testing.T) {
 		FileSHA256:    []byte("plain"),
 		FileLength:    uint64(data.Len()),
 	}
-	msg, err := newImageMessage(up, "image/png", "caption", data.Bytes())
+	details, err := readImageDetails(bytes.NewReader(data.Bytes()), int64(data.Len()))
 	if err != nil {
-		t.Fatalf("newImageMessage: %v", err)
+		t.Fatalf("readImageDetails: %v", err)
 	}
+	msg := newImageMessage(up, "image/png", "caption", details)
 	if msg.GetWidth() != 120 || msg.GetHeight() != 60 {
 		t.Fatalf("dimensions = %dx%d, want 120x60", msg.GetWidth(), msg.GetHeight())
 	}
@@ -382,8 +383,8 @@ func TestNewImageMessageAttachesDimensionsAndThumbnail(t *testing.T) {
 	}
 }
 
-func TestNewImageMessageRejectsInvalidImageData(t *testing.T) {
-	_, err := newImageMessage(whatsmeow.UploadResponse{}, "image/png", "", []byte("not an image"))
+func TestReadImageDetailsRejectsInvalidImageData(t *testing.T) {
+	_, err := readImageDetails(strings.NewReader("not an image"), int64(len("not an image")))
 	if err == nil || !strings.Contains(err.Error(), "invalid image data") {
 		t.Fatalf("expected invalid image error, got %v", err)
 	}
@@ -668,15 +669,15 @@ func TestSendFileMaxSizeFromMB(t *testing.T) {
 	}
 }
 
-func TestReadSendFileDataLimitedHonorsRaisedCap(t *testing.T) {
+func TestOutboundMediaHonorsRaisedCap(t *testing.T) {
 	path := t.TempDir() + "/doc.bin"
 	if err := fsutil.WritePrivateFile(path, []byte("0123456789A")); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if _, err := readSendFileDataLimited(path, 10); err == nil || !strings.Contains(err.Error(), "file too large") {
+	if _, err := readOutboundFile(path, 10); err == nil || !strings.Contains(err.Error(), "file too large") {
 		t.Fatalf("expected file too large under a 10 byte cap, got %v", err)
 	}
-	data, err := readSendFileDataLimited(path, 11)
+	data, err := readOutboundFile(path, 11)
 	if err != nil || string(data) != "0123456789A" {
 		t.Fatalf("raised cap: %q, %v", data, err)
 	}
@@ -718,7 +719,7 @@ func TestSendFileRejectsInvalidCapBeforeRead(t *testing.T) {
 
 func TestDelegatedFileRejectsInvalidCapBeforeRecipient(t *testing.T) {
 	for _, cap := range []int64{-1, maxSendFileSizeLimit + 1, 1<<63 - 1} {
-		_, err := executeDelegatedFile(context.Background(), nil, sendDelegateRequest{Kind: "file", MaxSizeBytes: cap})
+		_, err := sendRequestedMedia(context.Background(), nil, sendDelegateRequest{Kind: "file", MaxSizeBytes: cap})
 		if err == nil || !strings.Contains(err.Error(), "max file size") {
 			t.Fatalf("cap %d: expected cap validation before recipient lookup, got %v", cap, err)
 		}

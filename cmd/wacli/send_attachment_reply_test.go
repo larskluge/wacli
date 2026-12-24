@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,10 +24,14 @@ type quotingUploadWA struct {
 	uploads int
 }
 
-func (w *quotingUploadWA) Upload(_ context.Context, data []byte, _ whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+func (w *quotingUploadWA) Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	w.uploads++
-	hash := sha256.Sum256(data)
-	return whatsmeow.UploadResponse{FileSHA256: hash[:], FileLength: uint64(len(data))}, nil
+	return (&fakeSendFileWA{}).Upload(ctx, data, mediaType)
+}
+
+func (w *quotingUploadWA) UploadReader(ctx context.Context, plaintext io.Reader, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	w.uploads++
+	return (&fakeSendFileWA{}).UploadReader(ctx, plaintext, mediaType)
 }
 
 // sendAttachmentReply sends a document or a sticker through the production

@@ -390,15 +390,15 @@ func TestDelegatedSendFileOptionsRefusesMalformedVoiceMetadata(t *testing.T) {
 	}
 }
 
-func TestExecuteDelegatedSendRefusesMalformedVoiceMetadataBeforeAppUse(t *testing.T) {
+func TestUploadRequestedMediaRefusesMalformedVoiceMetadataBeforeAppUse(t *testing.T) {
 	// A nil app panics on use: an answer proves the refusal came first.
-	_, err := executeDelegatedSend(context.Background(), nil, sendDelegateRequest{
+	_, err := uploadRequestedMedia(context.Background(), nil, sendDelegateRequest{
 		Version:  sendDelegateVersion,
 		Kind:     "voice",
 		To:       "15551234567",
 		File:     "/tmp/voice.ogg",
 		Waveform: append(testVoiceWaveform()[:10], 101),
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "waveform must have exactly 64 levels, got 11") {
 		t.Fatalf("error = %v", err)
 	}

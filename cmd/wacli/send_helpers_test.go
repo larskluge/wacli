@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,12 +325,12 @@ type uploadDeadlineWA struct {
 	deadline time.Time
 }
 
-func (f *uploadDeadlineWA) Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+func (f *uploadDeadlineWA) UploadReader(ctx context.Context, plaintext io.Reader, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	f.deadline, _ = ctx.Deadline()
-	return f.fakeSendFileWA.Upload(ctx, data, mediaType)
+	return f.fakeSendFileWA.UploadReader(ctx, plaintext, mediaType)
 }
 
-func TestFileSendUploadDeadlineGrowsWithFileSize(t *testing.T) {
+func TestMediaUploadDeadlineGrowsWithFileSize(t *testing.T) {
 	a, _, _ := newSendFileFixture(t)
 	wa := &uploadDeadlineWA{fakeSendFileWA: a.wa.(*fakeSendFileWA)}
 	a.wa = wa
@@ -340,11 +341,11 @@ func TestFileSendUploadDeadlineGrowsWithFileSize(t *testing.T) {
 	to := types.NewJID("15550000001", types.DefaultUserServer)
 	send := func(ctx context.Context) {
 		t.Helper()
-		_, err := runFileSendOperation(ctx, nil, path, func(ctx context.Context) (sendFileOutcome, error) {
-			return sendFile(ctx, a, to, path, sendFileOptions{})
+		_, err := runMediaUpload(ctx, nil, path, func(ctx context.Context) (uploadedMedia, error) {
+			return uploadFile(ctx, a, to, path, sendFileOptions{})
 		})
 		if err != nil {
-			t.Fatalf("send: %v", err)
+			t.Fatalf("upload: %v", err)
 		}
 	}
 

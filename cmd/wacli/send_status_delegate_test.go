@@ -145,7 +145,13 @@ func TestSendStatusPreservesWireAndHistory(t *testing.T) {
 				if media {
 					req.File, req.MIME = file, "text/plain"
 				}
-				resp, err := sendStatus(context.Background(), a, req)
+				send := func() (sendDelegateResponse, error) { return sendTextStatus(context.Background(), a, req) }
+				if media {
+					send = func() (sendDelegateResponse, error) {
+						return sendRequestedMedia(context.Background(), &requestedMediaFixture{fakeSendFileApp: a, storeDir: t.TempDir()}, req)
+					}
+				}
+				resp, err := send()
 				if err != nil || !resp.Sent || resp.ID != "MSG1" || resp.To != "status@broadcast" || (resp.StoreWarning != "") != failStore {
 					t.Fatalf("response=%+v err=%v", resp, err)
 				}

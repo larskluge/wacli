@@ -209,9 +209,11 @@ type ConnectOptions struct {
 	// DetachSocket, when true, connects the websocket with a detached
 	// context so it is not closed when the caller's context is cancelled.
 	// This allows graceful shutdown to send a final PresenceUnavailable
-	// stanza before the client is disconnected. Only sync uses this;
-	// other commands keep the default (false) so --timeout and signal
-	// cancellation still bound the connection.
+	// stanza before the client is disconnected, and lets a request that
+	// reconnects a running sync end without closing the sync's socket.
+	// Only a running sync uses this; other commands keep the default
+	// (false) so --timeout and signal cancellation still bound the
+	// connection.
 	DetachSocket bool
 }
 

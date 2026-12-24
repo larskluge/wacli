@@ -44,7 +44,7 @@ func checkOutboundMediaPath(path string) error {
 }
 
 // Recheck at the upload read, including reads performed by a sync daemon.
-func openOutboundMedia(path string) (*os.File, error) {
+func openWithinMediaRoots(path string) (*os.File, error) {
 	roots, err := outboundMediaRoots()
 	if err != nil {
 		return nil, err

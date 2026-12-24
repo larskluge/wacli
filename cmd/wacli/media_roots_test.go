@@ -80,7 +80,7 @@ func TestCheckOutboundMediaPathSymlinkedRoot(t *testing.T) {
 	if err := checkOutboundMediaPath(file); err != nil {
 		t.Fatalf("file under symlinked root rejected: %v", err)
 	}
-	if data, err := readSendFileData(filepath.Join(link, "photo.jpg")); err != nil || string(data) != "media" {
+	if data, err := readOutboundFile(filepath.Join(link, "photo.jpg"), maxSendFileSize); err != nil || string(data) != "media" {
 		t.Fatalf("upload through symlinked root = %q, %v", data, err)
 	}
 	if err := checkOutboundMediaPath(filepath.Join(link, "photo.jpg")); err != nil {
@@ -128,7 +128,7 @@ func TestUploadReadEnforcesMediaRootsAfterPreflight(t *testing.T) {
 	if err := os.Symlink(outside, file); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSendFileData(file); err == nil || !strings.Contains(err.Error(), "WACLI_MEDIA_ROOTS") {
+	if _, err := readOutboundFile(file, maxSendFileSize); err == nil || !strings.Contains(err.Error(), "WACLI_MEDIA_ROOTS") {
 		t.Fatalf("upload read after symlink swap = %v, want confinement error", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestMediaRootsEmptyListFailsClosed(t *testing.T) {
 		if err := checkOutboundMediaPath(file); err == nil {
 			t.Errorf("nonempty root list %q allowed every file", roots)
 		}
-		if _, err := readSendFileData(file); err == nil {
+		if _, err := readOutboundFile(file, maxSendFileSize); err == nil {
 			t.Errorf("upload read allowed empty root list %q", roots)
 		}
 	}
@@ -161,10 +161,10 @@ func TestMediaRootsPreserveDirectoryWhitespace(t *testing.T) {
 	inside := writeMediaRootFile(t, root, "inside.txt")
 	outside := writeMediaRootFile(t, sibling, "outside.txt")
 	t.Setenv(mediaRootsEnv, root)
-	if _, err := readSendFileData(inside); err != nil {
+	if _, err := readOutboundFile(inside, maxSendFileSize); err != nil {
 		t.Fatalf("configured path changed: %v", err)
 	}
-	if _, err := readSendFileData(outside); err == nil {
+	if _, err := readOutboundFile(outside, maxSendFileSize); err == nil {
 		t.Fatal("whitespace trimming widened root to sibling")
 	}
 }

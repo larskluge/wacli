@@ -65,7 +65,7 @@ func newAttachmentCmd(flags *rootFlags, kind, short, pathHelp string) *cobra.Com
 		f.StringVar(&req.Caption, "caption", "", "caption (images/videos/documents)")
 		f.StringVar(&req.As, "as", sendMediaTypeAuto, "force WhatsApp media type (auto|document|audio|image|video)")
 		f.BoolVar(&req.PTT, "ptt", false, "send OGG/Opus audio as a WhatsApp voice note")
-		f.Int64Var(&maxSizeMB, "max-size-mb", maxSizeMB, "largest file to send, in MiB; the file is read into memory (max 2048, WhatsApp's document limit)")
+		f.Int64Var(&maxSizeMB, "max-size-mb", maxSizeMB, "largest file to send, in MiB (max 2048, WhatsApp's document limit)")
 	}
 	if kind != "sticker" {
 		f.StringVar(&req.MIME, "mime", "", "override detected mime type")
@@ -102,20 +102,16 @@ func sendAttachment(flags *rootFlags, req sendDelegateRequest, postSendWait time
 	if err != nil {
 		return err
 	}
-	var res sendFileOutcome
-	if req.Kind == "sticker" {
-		res, err = runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (sendFileOutcome, error) {
-			return sendSticker(ctx, a, to, req.File, sendStickerOptions{replyTo: req.ReplyTo, replyToSender: req.ReplyToSender})
+	res, err := sendMedia(ctx, a, to, req.File, func(ctx context.Context) (uploadedMedia, error) {
+		if req.Kind == "sticker" {
+			return uploadSticker(ctx, a, to, req.File, sendStickerOptions{replyTo: req.ReplyTo, replyToSender: req.ReplyToSender})
+		}
+		return uploadFile(ctx, a, to, req.File, sendFileOptions{
+			filename: req.Filename, caption: req.Caption, mimeOverride: req.MIME, mediaAs: req.As,
+			replyTo: req.ReplyTo, replyToSender: req.ReplyToSender,
+			ptt: ptt, maxSize: req.MaxSizeBytes, voice: voice,
 		})
-	} else {
-		res, err = runFileSendOperation(ctx, reconnectForSend(a), req.File, func(ctx context.Context) (sendFileOutcome, error) {
-			return sendFile(ctx, a, to, req.File, sendFileOptions{
-				filename: req.Filename, caption: req.Caption, mimeOverride: req.MIME, mediaAs: req.As,
-				replyTo: req.ReplyTo, replyToSender: req.ReplyToSender,
-				ptt: ptt, maxSize: req.MaxSizeBytes, voice: voice,
-			})
-		})
-	}
+	})
 	if err != nil {
 		return err
 	}

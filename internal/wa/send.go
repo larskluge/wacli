@@ -147,13 +147,3 @@ func editedText(text string, mentionedJIDs []string) *waE2E.Message {
 		ContextInfo: &waE2E.ContextInfo{MentionedJID: append([]string(nil), mentionedJIDs...)},
 	}}
 }
-
-func (c *Client) Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
-		return whatsmeow.UploadResponse{}, fmt.Errorf("not connected")
-	}
-	return cli.Upload(ctx, data, mediaType)
-}

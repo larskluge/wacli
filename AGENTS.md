@@ -18,7 +18,8 @@
 - **FTS5 table** is a separate trigger-synced table in `wacli.db`; requires `-tags sqlite_fts5` at build time.
 - A writer owns `LOCK` in the selected store. `--lock-wait` bounds the wait. Supported commands delegate to `sync --follow` when it owns the lock. See [the architecture guide](docs/spec.md).
 - `--read-only` or `WACLI_READONLY=1` protects the store. A media download with explicit `--output` can still write that file.
-- Allow 45 seconds per attempt plus one second per full 64 KiB for file and voice uploads. Retry once after reconnect for pre-send lookup failures. A generic disconnect can follow transmission and retrying may duplicate a message.
+- Allow 45 seconds per send attempt. Retry once after reconnect for pre-send lookup failures. A generic disconnect can follow transmission and retrying may duplicate a message.
+- Stream media uploads from the one open file; never hold a file in memory. Allow 45 seconds plus one second per full 64 KiB, cut an upload after a minute of silence and never repeat it for a send retry. The follow process uploads outside its send queue, and messages to the same chat wait.
 - `--store` and `--account` are mutually exclusive. Without either flag, check `WACLI_STORE_DIR`, the configured default account and finally the platform default. See [Accounts](docs/accounts.md) for `WACLI_CONFIG` and the Linux fallback.
 
 ## Build, Test, and Development Commands

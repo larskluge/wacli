@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"go.mau.fi/whatsmeow"
 
@@ -45,6 +46,14 @@ func (e *fateError) Error() string { return e.err.Error() }
 func (e *fateError) Unwrap() error { return e.err }
 
 func withFate(err error) error { return &fateError{err: err} }
+
+// messageLostItsAnswer reports a message that was written to a socket which
+// dropped before WhatsApp answered: WhatsApp may have it. whatsmeow gives a
+// lookup cut off the same way, which no message has followed, another action.
+func messageLostItsAnswer(err error) bool {
+	var dropped *whatsmeow.DisconnectedError
+	return errors.As(err, &dropped) && strings.HasPrefix(dropped.Action, "message send")
+}
 
 // explainWireFailure words a failed WhatsApp request by what is known of its
 // fate: never sent, refused by WhatsApp, or unknown. Only the first two say

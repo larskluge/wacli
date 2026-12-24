@@ -78,7 +78,7 @@ func readSocketReply(conn net.Conn) (sendDelegateResponse, error) {
 }
 
 func TestHalfClosedCallerGetsReply(t *testing.T) {
-	for _, kind := range []string{profilePictureInfoKind, groupInfoKind, chatStateKind, deleteForMeKind, deleteChatKind, deleteKind, mediaDownloadKind, "text"} {
+	for _, kind := range []string{profilePictureInfoKind, groupInfoKind, chatStateKind, deleteForMeKind, deleteChatKind, deleteKind, mediaDownloadKind, "text", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			dir := shortPresenceDelegateStoreDir(t)
@@ -162,7 +162,7 @@ func TestDisconnectedCallerAtDispatch(t *testing.T) {
 			handleSendDelegateConn(t.Context(), server, func(context.Context, sendDelegateRequest) (sendDelegateResponse, error) {
 				calls++
 				return sendDelegateResponse{OK: true}, nil
-			}, slot, pacer, slot)
+			}, slot, pacer)
 			if calls != 0 {
 				t.Fatalf("dispatched %d operations after disconnect", calls)
 			}
