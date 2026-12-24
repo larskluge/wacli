@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func (w *canonicalQuoteWA) ResolveLIDToPN(_ context.Context, jid types.JID) type
 	return jid
 }
 
-func (w *canonicalQuoteWA) Upload(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+func (w *canonicalQuoteWA) UploadReader(context.Context, io.Reader, whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	return whatsmeow.UploadResponse{}, nil
 }
 

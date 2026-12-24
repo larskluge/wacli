@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,6 +40,7 @@ type fakeWA struct {
 	connectEvents  []any
 	connectErrs    []error
 	connectCalls   int
+	connectOpts    wa.ConnectOptions // of the last connection
 	connectDelay   time.Duration
 	connectStarted chan struct{}
 	downloadDelay  time.Duration
@@ -291,6 +293,7 @@ func (f *fakeWA) Connect(ctx context.Context, opts wa.ConnectOptions) error {
 		return nil
 	}
 	f.connectCalls++
+	f.connectOpts = opts
 	if f.connectStarted != nil {
 		select {
 		case f.connectStarted <- struct{}{}:
@@ -765,7 +768,11 @@ func (f *fakeWA) Upload(ctx context.Context, data []byte, mediaType whatsmeow.Me
 	return whatsmeow.UploadResponse{}, nil
 }
 
-func (f *fakeWA) UploadNewsletter(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+func (f *fakeWA) UploadReader(ctx context.Context, plaintext io.Reader, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	return whatsmeow.UploadResponse{}, nil
+}
+
+func (f *fakeWA) UploadNewsletterReader(ctx context.Context, data io.ReadSeeker, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	return whatsmeow.UploadResponse{Handle: "newsletter-media-handle"}, nil
 }
 

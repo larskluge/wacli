@@ -49,11 +49,6 @@ import (
 // delivery/sender receipt (acknowledged by the peer).
 // Pairing/login and the remote service's read policy are outside this proof.
 func TestOwnReplyRealTransport(t *testing.T) {
-	// The exported SDK trust root is process-wide: never run this in parallel.
-	root := keys.NewKeyPair()
-	previous := whatsmeow.WACertPubKey
-	whatsmeow.WACertPubKey = *root.Pub
-	t.Cleanup(func() { whatsmeow.WACertPubKey = previous })
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
 	dir := t.TempDir()
@@ -67,75 +62,29 @@ func TestOwnReplyRealTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli := wa.RawClient(a.WA().(*wa.Client))
-	cli.EnableAutoReconnect = false
-	static := keys.NewKeyPair()
-	cert := ownTransportCertificate(t, root, static)
-	peers := make(chan *ownTransportNoise, 1)
 	receipts := make(chan string, 32)
-	disconnected := make(chan struct{}, 1)
-	handler := cli.AddEventHandler(func(evt any) {
-		if _, ok := evt.(*events.Disconnected); ok {
-			disconnected <- struct{}{}
-		}
-	})
-	t.Cleanup(func() { cli.RemoveEventHandler(handler) })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.CloseNow()
-		peer, err := ownTransportHandshake(ctx, conn, static, cert)
-		if err != nil {
-			t.Errorf("Noise handshake: %v", err)
-			return
-		}
-		t.Log("NOISE XX: ConnectContext verified test-CA certificate; synthetic paired device")
-		peers <- peer
-		for {
-			node, err := peer.read(ctx)
-			if err != nil {
-				return
+	peer := connectOwnTransport(t, ctx, cli, func(peer *ownTransportNoise, node *waBinary.Node) error {
+		t.Logf("PEER received tag=%s id=%v type=%v", node.Tag, node.Attrs["id"], node.Attrs["type"])
+		if node.Tag == "receipt" {
+			kind := fmt.Sprint(node.Attrs["type"])
+			if kind != "inactive" && kind != "sender" {
+				t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
 			}
-			t.Logf("PEER received tag=%s id=%v type=%v", node.Tag, node.Attrs["id"], node.Attrs["type"])
-			if node.Tag == "receipt" {
-				kind := fmt.Sprint(node.Attrs["type"])
-				if kind != "inactive" && kind != "sender" {
-					t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
-				}
-				if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
-					return
-				}
-				receipts <- fmt.Sprint(node.Attrs["id"])
+			if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
+				return err
 			}
-			if node.Tag == "iq" {
-				// Empty collections keep bootstrap offline. This peer does not
-				// claim to emulate the production app-state service.
-				response := waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "type": "result", "from": types.ServerJID}}
-				if collection, ok := node.GetOptionalChildByTag("sync", "collection"); ok {
-					response.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
-				}
-				if err := peer.write(ctx, response); err != nil {
-					return
-				}
+			receipts <- fmt.Sprint(node.Attrs["id"])
+		}
+		if node.Tag == "iq" {
+			// Empty collections keep bootstrap offline. This peer does not
+			// claim to emulate the production app-state service.
+			response := waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "type": "result", "from": types.ServerJID}}
+			if collection, ok := node.GetOptionalChildByTag("sync", "collection"); ok {
+				response.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
 			}
+			return peer.write(ctx, response)
 		}
-	}))
-	t.Cleanup(server.Close)
-	cli.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL: "ws" + strings.TrimPrefix(server.URL, "http"), BaseURL: server.URL}
-	cli.SetWebsocketHTTPClient(server.Client())
-	if err := cli.ConnectContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	peer := <-peers
-	t.Cleanup(func() {
-		_ = peer.conn.Close(websocket.StatusNormalClosure, "proof complete")
-		select {
-		case <-disconnected:
-		case <-time.After(5 * time.Second):
-			t.Error("SDK did not drain disconnect")
-		}
+		return nil
 	})
 	chat := types.NewJID("5551230000", types.DefaultUserServer)
 	incoming := ownTransportSender(t, ctx, cli.Store, chat)
@@ -202,6 +151,68 @@ func TestOwnReplyRealTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// connectOwnTransport connects cli to an in-process peer over the real Noise
+// XX/WebSocket transport. answer sees every node the client sends.
+func connectOwnTransport(t *testing.T, ctx context.Context, cli *whatsmeow.Client, answer func(*ownTransportNoise, *waBinary.Node) error) *ownTransportNoise {
+	t.Helper()
+	// The exported SDK trust root is process-wide: never run this in parallel.
+	root := keys.NewKeyPair()
+	previous := whatsmeow.WACertPubKey
+	whatsmeow.WACertPubKey = *root.Pub
+	t.Cleanup(func() { whatsmeow.WACertPubKey = previous })
+	cli.EnableAutoReconnect = false
+	static := keys.NewKeyPair()
+	cert := ownTransportCertificate(t, root, static)
+	peers := make(chan *ownTransportNoise, 1)
+	disconnected := make(chan struct{}, 1)
+	handler := cli.AddEventHandler(func(evt any) {
+		if _, ok := evt.(*events.Disconnected); ok {
+			disconnected <- struct{}{}
+		}
+	})
+	t.Cleanup(func() { cli.RemoveEventHandler(handler) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		peer, err := ownTransportHandshake(ctx, conn, static, cert)
+		if err != nil {
+			t.Errorf("Noise handshake: %v", err)
+			return
+		}
+		t.Log("NOISE XX: ConnectContext verified test-CA certificate; synthetic paired device")
+		peers <- peer
+		for {
+			node, err := peer.read(ctx)
+			if err != nil {
+				return
+			}
+			if err := answer(peer, node); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	cli.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL: "ws" + strings.TrimPrefix(server.URL, "http"), BaseURL: server.URL}
+	cli.SetWebsocketHTTPClient(server.Client())
+	if err := cli.ConnectContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	peer := <-peers
+	t.Cleanup(func() {
+		_ = peer.conn.Close(websocket.StatusNormalClosure, "proof complete")
+		select {
+		case <-disconnected:
+		case <-time.After(5 * time.Second):
+			t.Error("SDK did not drain disconnect")
+		}
+	})
+	return peer
 }
 
 func ownTransportSender(t *testing.T, ctx context.Context, receiver *waStore.Device, from types.JID) func(string, types.JID, time.Time) waBinary.Node {

@@ -184,6 +184,8 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	if err := a.connectForSync(syncCtx, opts); err != nil {
 		return SyncResult{}, err
 	}
+	a.syncing.Store(true)
+	defer a.syncing.Store(false)
 	// Ensure unavailable presence is sent on ALL post-connect exits
 	// (success, error, storage limit, reconnect failure), not just the
 	// success path. The websocket stays alive via DetachSocket, so the

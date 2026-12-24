@@ -18,7 +18,8 @@
 - **FTS5 table** is a separate trigger-synced table in `wacli.db`; requires `-tags sqlite_fts5` at build time.
 - **Store lock**: a `LOCK` file in the store dir is acquired before any write operation; `--lock-wait` controls the wait timeout.
 - **Read-only mode**: `--read-only` flag or `WACLI_READONLY=1` env; write commands exit immediately with a clear error.
-- **Send retry**: bounded 45 s attempt timeout (file and voice sends add 1 s per 64 KiB for the upload); retries once after reconnect for stale-session / usync-timeout errors.
+- **Send retry**: bounded 45 s attempt timeout; retries once after reconnect for stale-session / usync-timeout errors.
+- **Media uploads**: streamed from the one open file and never held in memory; 45 s plus 1 s per 64 KiB, cut after a minute of silence, and not repeated by a send retry. The follow process uploads outside its send queue, and messages to the same chat wait.
 - **Store path precedence**: `--store` flag → `WACLI_STORE_DIR` env → XDG `~/.local/state/wacli` on Linux (legacy `~/.wacli` fallback) → `~/.wacli` elsewhere.
 
 ## Build, Test, and Development Commands

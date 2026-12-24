@@ -87,8 +87,8 @@ func newSendVoiceCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			res, err := runFileSendOperation(ctx, reconnectForSend(a), filePath, func(ctx context.Context) (sendFileOutcome, error) {
-				return sendFile(ctx, a, toJID, filePath, sendFileOptions{
+			res, err := sendMedia(ctx, a, toJID, filePath, func(ctx context.Context) (uploadedMedia, error) {
+				return uploadFile(ctx, a, toJID, filePath, sendFileOptions{
 					mimeOverride:  mimeOverride,
 					replyTo:       replyTo,
 					replyToSender: replyToSender,

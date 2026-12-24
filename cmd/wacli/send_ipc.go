@@ -15,7 +15,6 @@ import (
 	"github.com/openclaw/wacli/internal/delegate"
 	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/out"
-	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -226,34 +225,79 @@ func tryDelegateSend(ctx context.Context, flags *rootFlags, lockErr error, req s
 	return resp, true, nil
 }
 
-func startSendDelegateServer(ctx context.Context, a *app.App, spacing sendSpacing) (func(), error) {
-	return startSendDelegateServerForStore(ctx, a.SocketDir(), spacing, func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
-		return executeDelegatedSend(ctx, a, req)
-	})
+// sendDelegateServer runs the requests other processes make of a follow process.
+type sendDelegateServer struct {
+	execute sendDelegateExecutor
+	// upload does all of a media request but its message, which the function it
+	// returns sends.
+	upload func(context.Context, sendDelegateRequest) (delegatedMessage, error)
+	// chat names the chat a request adds a message to, "" for none.
+	chat func(context.Context, sendDelegateRequest) string
+
+	// One slot serializes delegated operations. Waiting for it is bounded by
+	// each caller's deadline, paced or not, so an operation still queued when
+	// its caller gives up is refused instead of running late (#446). An upload
+	// runs before its message takes the slot, so it holds up no other send.
+	sendSlot chan struct{}
+	// chats keeps the messages of one chat in order beside that: a text waits
+	// for the file sent before it, in its own chat alone.
+	chats chatLanes
+	// Media waits never consume a send slot. A separate per-owner slot ensures
+	// concurrent exact downloads recheck the cache before requesting the phone.
+	mediaSlot chan struct{}
+	// One pacer shared across connections: it spaces the serialized delegated
+	// sends so a burst of `wacli send` processes delegating to this daemon
+	// leaves the wire paced instead of back-to-back. Disabled = no-op.
+	pacer *sendPacer
 }
 
-// startSendDelegateServerForStore listens on the delegate socket in socketDir:
-// the store directory unless --socket-dir or $WACLI_SOCKET_DIR names another.
-func startSendDelegateServerForStore(ctx context.Context, socketDir string, spacing sendSpacing, execute sendDelegateExecutor) (func(), error) {
+func newSendDelegateServer(spacing sendSpacing) *sendDelegateServer {
+	s := &sendDelegateServer{
+		sendSlot:  make(chan struct{}, 1),
+		mediaSlot: make(chan struct{}, 1),
+		pacer:     newSendPacer(spacing),
+	}
+	s.sendSlot <- struct{}{}
+	s.mediaSlot <- struct{}{}
+	return s
+}
+
+func startSendDelegateServer(ctx context.Context, a *app.App, spacing sendSpacing) (func(), error) {
+	s := newSendDelegateServer(spacing)
+	s.execute = func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+		return executeDelegatedSend(ctx, a, req)
+	}
+	s.uploadThrough(a)
+	return s.start(ctx, a.SocketDir())
+}
+
+// uploadThrough has media requests upload with a, and messages keep their order
+// in the chats a knows.
+func (s *sendDelegateServer) uploadThrough(a requestedMediaApp) {
+	slots := newUploadSlots()
+	s.upload = func(ctx context.Context, req sendDelegateRequest) (delegatedMessage, error) {
+		if err := checkDelegateVersion(req); err != nil {
+			return nil, err
+		}
+		release, err := slots.take(ctx, req.File)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return uploadRequestedMedia(ctx, a, req, s.betweenSends(reconnectForSend(a)))
+	}
+	s.chat = func(ctx context.Context, req sendDelegateRequest) string { return delegatedChat(ctx, a, req) }
+}
+
+// start listens on the delegate socket in socketDir: the store directory unless
+// --socket-dir or $WACLI_SOCKET_DIR names another.
+func (s *sendDelegateServer) start(ctx context.Context, socketDir string) (func(), error) {
 	ln, err := delegate.Listen(socketDir)
 	if err != nil {
 		return nil, err
 	}
 
 	done := make(chan struct{})
-	// One slot serializes delegated operations. Waiting for it is bounded by
-	// each caller's deadline, paced or not, so an operation still queued when
-	// its caller gives up is refused instead of running late (#446).
-	sendSlot := make(chan struct{}, 1)
-	sendSlot <- struct{}{}
-	// Media waits never consume a send slot. A separate per-owner slot ensures
-	// concurrent exact downloads recheck the cache before requesting the phone.
-	mediaSlot := make(chan struct{}, 1)
-	mediaSlot <- struct{}{}
-	// One pacer shared across connections: it spaces the serialized delegated
-	// sends so a burst of `wacli send` processes delegating to this daemon
-	// leaves the wire paced instead of back-to-back. Disabled = no-op.
-	pacer := newSendPacer(spacing)
 	go func() {
 		defer close(done)
 		for {
@@ -261,7 +305,7 @@ func startSendDelegateServerForStore(ctx context.Context, socketDir string, spac
 			if err != nil {
 				return
 			}
-			go handleSendDelegateConn(ctx, conn, execute, sendSlot, pacer, mediaSlot)
+			go s.handle(ctx, conn)
 		}
 	}()
 
@@ -272,13 +316,21 @@ func startSendDelegateServerForStore(ctx context.Context, socketDir string, spac
 	return stop, nil
 }
 
-func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDelegateExecutor, sendSlot chan struct{}, pacer *sendPacer, mediaSlots ...chan struct{}) {
-	// Existing direct handler tests omit media support; the production server
-	// supplies one shared media slot across all of its accepted connections.
-	var mediaSlot chan struct{}
-	if len(mediaSlots) != 0 {
-		mediaSlot = mediaSlots[0]
+// betweenSends runs fn in the send slot. An upload reconnects through it, since a
+// reconnect would cut off a message on its way.
+func (s *sendDelegateServer) betweenSends(fn func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.sendSlot:
+			defer func() { s.sendSlot <- struct{}{} }()
+		}
+		return fn(ctx)
 	}
+}
+
+func (s *sendDelegateServer) handle(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Minute))
 
@@ -312,7 +364,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
 	if req.Kind == mediaDownloadKind {
-		if mediaSlot == nil || req.Version != sendDelegateVersion {
+		if req.Version != sendDelegateVersion {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "unsupported media recovery delegate"})
 			return
 		}
@@ -326,14 +378,14 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		case <-requestCtx.Done():
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "media request expired before recovery dispatch"})
 			return
-		case <-mediaSlot:
-			defer func() { mediaSlot <- struct{}{} }()
+		case <-s.mediaSlot:
+			defer func() { s.mediaSlot <- struct{}{} }()
 		}
 		if requestCtx.Err() != nil {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "media request expired before recovery dispatch"})
 			return
 		}
-		resp, err := execute(requestCtx, req)
+		resp, err := s.execute(requestCtx, req)
 		// A lost answer is uncertain recovery, never permission to repeat a
 		// phone request without reconciling the exact verified local file.
 		if err != nil {
@@ -349,7 +401,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "request deadline passed before dispatch; it was not sent"})
 			return
 		}
-		resp, err := execute(requestCtx, req)
+		resp, err := s.execute(requestCtx, req)
 		writeDelegateResult(conn, requestCtx, req, resp, err)
 		return
 	}
@@ -357,7 +409,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		// Watching presence puts nothing in a chat, and it may wait for an
 		// answer: it neither queues behind sends nor takes a paced send slot,
 		// but it keeps the same budget.
-		resp, err := execute(requestCtx, req)
+		resp, err := s.execute(requestCtx, req)
 		if err != nil {
 			resp = sendDelegateResponse{OK: false, Error: err.Error()}
 		}
@@ -367,47 +419,80 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 	refuse := func() {
 		msg := "request timed out in the send queue before dispatch; it was not sent"
-		if pacer.enabled() {
+		if s.pacer.enabled() {
 			msg = "send spacing exceeded request timeout before dispatch; it was not sent"
 		}
 		_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: msg})
 	}
 
-	select {
-	case <-requestCtx.Done():
+	// Until its message is handed over, a media request also ends with its
+	// caller: a message that followed minutes after the caller went away would
+	// be one nobody learns of, and would go out twice if the caller had sent it
+	// again meanwhile. EOF on the connection is the caller leaving, as above.
+	queued := requestCtx
+	uploads := uploadsMedia(req)
+	if uploads {
+		var callerLeft context.CancelFunc
+		queued, callerLeft = context.WithCancel(requestCtx)
+		defer callerLeft()
+		go func() { _, _ = io.Copy(io.Discard, conn); callerLeft() }()
+	}
+
+	leaveChat, err := s.chats.enter(queued, s.chat(queued, req))
+	if err != nil {
 		refuse()
 		return
-	case <-sendSlot:
-		defer func() { sendSlot <- struct{}{} }()
+	}
+	defer leaveChat()
+
+	send := func(ctx context.Context) (sendDelegateResponse, error) { return s.execute(ctx, req) }
+	if uploads {
+		send, err = s.upload(queued, req)
+		if err != nil {
+			reason := err.Error()
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = "request timed out before its file was uploaded"
+			}
+			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: reason + "; it was not sent"})
+			return
+		}
+	}
+
+	select {
+	case <-queued.Done():
+		refuse()
+		return
+	case <-s.sendSlot:
+		defer func() { s.sendSlot <- struct{}{} }()
 	}
 	// select picks at random when the slot frees up at the same moment the
 	// deadline passes. Never start an operation after its caller gave up.
-	if requestCtx.Err() != nil || !time.Now().Before(deadline) {
+	if queued.Err() != nil || !time.Now().Before(deadline) {
 		refuse()
 		return
 	}
 
 	// Space this send from the previous one while serialized. Bound the wait by
 	// the same deadline. Disabled spacing leaves the path untouched.
-	if pacer.enabled() {
-		if !pacer.wait(requestCtx) {
+	if s.pacer.enabled() {
+		if !s.pacer.wait(queued) {
 			refuse()
 			return
 		}
 	}
 
 	// Timer delivery can lag wall-clock expiry, including while pacing.
-	if requestCtx.Err() != nil || !time.Now().Before(deadline) {
+	if queued.Err() != nil || !time.Now().Before(deadline) {
 		refuse()
 		return
 	}
 
-	resp, err := execute(requestCtx, req)
-	if pacer.enabled() {
-		// Record completion, not handler entry: recipient resolution, media
-		// preparation, and the actual wire send all happen inside execute.
-		// Starting the gap here prevents a slow operation from consuming it.
-		pacer.record()
+	resp, err := send(requestCtx)
+	if s.pacer.enabled() {
+		// Record completion, not handler entry: what a text send resolves and
+		// prepares, and the actual wire send, all happen inside send. Starting
+		// the gap here prevents a slow operation from consuming it.
+		s.pacer.record()
 	}
 	writeDelegateResult(conn, requestCtx, req, resp, err)
 }
@@ -431,7 +516,7 @@ func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDele
 		return
 	}
 	if err != nil {
-		if requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		if requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || messageLostItsAnswer(err) {
 			err = fmt.Errorf("delegated %s failed after dispatch and may still have gone through; check before retrying: %w", req.Kind, err)
 		}
 		resp = sendDelegateResponse{OK: false, Error: err.Error()}
@@ -439,9 +524,16 @@ func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDele
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
+func checkDelegateVersion(req sendDelegateRequest) error {
 	if req.Version != sendDelegateVersion {
-		return sendDelegateResponse{}, fmt.Errorf("unsupported send delegate version %d", req.Version)
+		return fmt.Errorf("unsupported send delegate version %d", req.Version)
+	}
+	return nil
+}
+
+func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
+	if err := checkDelegateVersion(req); err != nil {
+		return sendDelegateResponse{}, err
 	}
 	ctx, cancel := context.WithTimeout(parent, millisDuration(req.TimeoutMS, 5*time.Minute))
 	defer cancel()
@@ -469,10 +561,6 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return sendDelegateResponse{OK: err == nil, Media: result}, err
 	case "text":
 		return executeDelegatedText(ctx, a, req)
-	case "file", "voice", voiceMetadataKind:
-		return executeDelegatedFile(ctx, a, req)
-	case "sticker":
-		return executeDelegatedSticker(ctx, a, req)
 	case "react":
 		return executeDelegatedReact(ctx, a, req)
 	case "location":
@@ -751,78 +839,93 @@ func delegatedSendFileOptions(req sendDelegateRequest) (sendFileOptions, error) 
 	}, nil
 }
 
-// delegatedFileApp is what a delegated file or voice send needs of the sync
-// process's app.
-type delegatedFileApp interface {
-	DB() *store.DB
-	WA() app.WAClient
+// delegatedMessage sends the message of a media request whose file is uploaded.
+type delegatedMessage func(context.Context) (sendDelegateResponse, error)
+
+// uploadsMedia says whether a request uploads a file before its message.
+func uploadsMedia(req sendDelegateRequest) bool {
+	switch req.Kind {
+	case "file", "voice", voiceMetadataKind, "sticker":
+		return true
+	case sendStatusKind:
+		return req.File != ""
+	default:
+		return false
+	}
+}
+
+// requestedMediaApp is what a media request needs of the process that runs it.
+type requestedMediaApp interface {
+	mediaSessionApp
 	StoreDir() string
 	Events() *out.EventWriter
-	Connect(context.Context, bool, func(string)) error
 }
 
-func executeDelegatedFile(ctx context.Context, a delegatedFileApp, req sendDelegateRequest) (sendDelegateResponse, error) {
-	opts, err := delegatedSendFileOptions(req)
+// uploadRequestedMedia does all of a media request but its message: it checks the
+// request, finds the recipient and uploads the file. An error means that nothing
+// was sent.
+func uploadRequestedMedia(ctx context.Context, a requestedMediaApp, req sendDelegateRequest, reconnect func(context.Context) error) (delegatedMessage, error) {
+	upload, err := requestedMediaUpload(a, req)
 	if err != nil {
-		return sendDelegateResponse{}, err
+		return nil, err
 	}
-	toJID, err := resolveRecipient(a, req.To, recipientOptions{pick: req.Pick, asJSON: true})
+	to := types.StatusBroadcastJID
+	if req.Kind != sendStatusKind {
+		to, err = resolveRecipient(a, req.To, recipientOptions{pick: req.Pick, asJSON: true})
+		if err != nil {
+			return nil, err
+		}
+		to = warmupDelegatedRecipient(ctx, a, to)
+	}
+	media, err := runMediaUpload(ctx, reconnect, req.File, func(ctx context.Context) (uploadedMedia, error) {
+		return upload(ctx, to)
+	})
 	if err != nil {
-		return sendDelegateResponse{}, err
+		return nil, err
 	}
-	toJID = warmupDelegatedRecipient(ctx, a, toJID)
-	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
-		return sendDelegateResponse{}, err
-	}
-	res, err := runFileSendOperation(ctx, reconnectForSend(a), req.File, func(ctx context.Context) (sendDelegateResponse, error) {
-		outcome, err := sendFile(ctx, a, toJID, req.File, opts)
+
+	return func(ctx context.Context) (sendDelegateResponse, error) {
+		if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
+			return sendDelegateResponse{}, err
+		}
+		outcome, err := sendUploadedMedia(ctx, a, to, media)
 		if err != nil {
 			return sendDelegateResponse{}, err
 		}
-		resp := sendDelegateResponse{OK: true, Sent: true, To: toJID.String(), ID: outcome.id, File: outcome.meta, VoiceWarning: outcome.voiceWarning}
+		resp := sendDelegateResponse{OK: true, Sent: true, To: to.String(), ID: outcome.id, File: outcome.meta, VoiceWarning: outcome.voiceWarning}
 		if outcome.storeWarning != nil {
 			resp.StoreWarning = outcome.storeWarning.Error()
 		}
+		// The sync process says it too, since a socket client may not, without
+		// breaking its NDJSON event stream.
+		warnDelegatedVoiceNoteMetadata(a.Events(), os.Stderr, resp.VoiceWarning)
+		waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
 		return resp, nil
-	})
-	if err != nil {
-		return sendDelegateResponse{}, err
-	}
-	// The sync process says it too, since a socket client may not, without
-	// breaking its NDJSON event stream.
-	warnDelegatedVoiceNoteMetadata(a.Events(), os.Stderr, res.VoiceWarning)
-	waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
-	return res, nil
+	}, nil
 }
 
-func executeDelegatedSticker(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
-	toJID, err := resolveRecipient(a, req.To, recipientOptions{pick: req.Pick, asJSON: true})
+// requestedMediaUpload reads a media request into the upload it asks for,
+// refusing a malformed one before anything is resolved or uploaded.
+func requestedMediaUpload(a mediaSendApp, req sendDelegateRequest) (func(context.Context, types.JID) (uploadedMedia, error), error) {
+	if req.Kind == "sticker" {
+		return func(ctx context.Context, to types.JID) (uploadedMedia, error) {
+			return uploadSticker(ctx, a, to, req.File, sendStickerOptions{replyTo: req.ReplyTo, replyToSender: req.ReplyToSender})
+		}, nil
+	}
+	var opts sendFileOptions
+	var err error
+	if req.Kind == sendStatusKind {
+		opts = sendFileOptions{caption: req.Message, mimeOverride: req.MIME}
+		err = validateStatusRequest(req)
+	} else {
+		opts, err = delegatedSendFileOptions(req)
+	}
 	if err != nil {
-		return sendDelegateResponse{}, err
+		return nil, err
 	}
-	toJID = warmupDelegatedRecipient(ctx, a, toJID)
-	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
-		return sendDelegateResponse{}, err
-	}
-	res, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (sendDelegateResponse, error) {
-		outcome, err := sendSticker(ctx, a, toJID, req.File, sendStickerOptions{
-			replyTo:       req.ReplyTo,
-			replyToSender: req.ReplyToSender,
-		})
-		if err != nil {
-			return sendDelegateResponse{}, err
-		}
-		resp := sendDelegateResponse{OK: true, Sent: true, To: toJID.String(), ID: outcome.id, File: outcome.meta}
-		if outcome.storeWarning != nil {
-			resp.StoreWarning = outcome.storeWarning.Error()
-		}
-		return resp, nil
-	})
-	if err != nil {
-		return sendDelegateResponse{}, err
-	}
-	waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
-	return res, nil
+	return func(ctx context.Context, to types.JID) (uploadedMedia, error) {
+		return uploadFile(ctx, a, to, req.File, opts)
+	}, nil
 }
 
 func executeDelegatedReact(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {

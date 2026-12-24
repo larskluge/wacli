@@ -30,16 +30,38 @@ func runSendOperation[T any](
 	return runOperationWithRetry(ctx, reconnect, op, isRetryableSendError, sendAttemptTimeout)
 }
 
-func runFileSendOperation[T any](
+// sendMedia uploads a file and sends its message. Each of the two is tried again
+// by itself, so a message that has to be does not upload its file twice.
+func sendMedia(
+	ctx context.Context,
+	a mediaSessionApp,
+	to types.JID,
+	filePath string,
+	upload func(context.Context) (uploadedMedia, error),
+) (sendFileOutcome, error) {
+	media, err := runMediaUpload(ctx, reconnectForSend(a), filePath, upload)
+	if err != nil {
+		return sendFileOutcome{}, err
+	}
+	return sendUploadedMedia(ctx, a, to, media)
+}
+
+func runMediaUpload(
 	ctx context.Context,
 	reconnect func(context.Context) error,
 	filePath string,
-	op func(context.Context) (T, error),
-) (T, error) {
-	return runOperationWithRetry(ctx, reconnect, op, isRetryableSendError, fileSendAttemptTimeout(filePath))
+	upload func(context.Context) (uploadedMedia, error),
+) (uploadedMedia, error) {
+	return runOperationWithRetry(ctx, reconnect, upload, isRetryableSendError, mediaUploadTimeout(filePath))
 }
 
-func fileSendAttemptTimeout(filePath string) time.Duration {
+func sendUploadedMedia(ctx context.Context, a mediaSessionApp, to types.JID, media uploadedMedia) (sendFileOutcome, error) {
+	return runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (sendFileOutcome, error) {
+		return media.send(ctx, a, to)
+	})
+}
+
+func mediaUploadTimeout(filePath string) time.Duration {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return sendAttemptTimeout
@@ -117,6 +139,12 @@ func isRetryableSendError(err error) bool {
 		strings.Contains(msg, "failed to get user info") ||
 		strings.Contains(msg, "failed to get device list") ||
 		strings.Contains(msg, "info query timed out")
+}
+
+// mediaSessionApp is what sending media over a live connection needs.
+type mediaSessionApp interface {
+	mediaSendApp
+	Connect(context.Context, bool, func(string)) error
 }
 
 func reconnectForSend(a interface {

@@ -3510,6 +3510,39 @@ func TestSyncFollowReconnectsAfterStreamReplaced(t *testing.T) {
 	}
 }
 
+// A request a running sync answers may reconnect. The socket it opens serves
+// every later request, so the end of that one request must not close it.
+func TestReconnectDuringSyncOutlivesItsRequest(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+
+	reconnect := func(ctx context.Context) bool {
+		t.Helper()
+		f.Disconnect()
+		if err := a.Connect(ctx, false, nil); err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		return f.connectOpts.DetachSocket
+	}
+	_, err := a.Sync(t.Context(), SyncOptions{
+		Mode:     SyncModeOnce,
+		IdleExit: time.Millisecond,
+		AfterConnect: func(ctx context.Context) error {
+			if !reconnect(ctx) {
+				t.Error("a request's reconnect during a sync ties the socket to the request")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if reconnect(t.Context()) {
+		t.Error("a command's own connection is no longer bounded by the command")
+	}
+}
+
 func TestSyncFollowReconnectsWhenStaleThresholdExceeded(t *testing.T) {
 	a := newTestApp(t)
 	f := newFakeWA()

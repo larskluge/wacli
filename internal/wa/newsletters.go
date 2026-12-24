@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -57,16 +56,6 @@ func (c *Client) GetNewsletterInfo(ctx context.Context, jid types.JID) (*types.N
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.GetNewsletterInfo(ctx, jid)
-}
-
-func (c *Client) UploadNewsletter(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
-		return whatsmeow.UploadResponse{}, fmt.Errorf("not connected")
-	}
-	return cli.UploadNewsletter(ctx, data, mediaType)
 }
 
 func NewsletterName(meta *types.NewsletterMetadata) string {

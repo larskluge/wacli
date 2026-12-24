@@ -77,8 +77,8 @@ func newSendStickerCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			res, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (sendFileOutcome, error) {
-				return sendSticker(ctx, a, toJID, filePath, sendStickerOptions{
+			res, err := sendMedia(ctx, a, toJID, filePath, func(ctx context.Context) (uploadedMedia, error) {
+				return uploadSticker(ctx, a, toJID, filePath, sendStickerOptions{
 					replyTo:       replyTo,
 					replyToSender: replyToSender,
 				})

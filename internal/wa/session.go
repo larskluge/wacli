@@ -51,6 +51,7 @@ func (c *Client) init() (err error) {
 	c.contactJournal = journalContactStore(deviceStore)
 	logger := newWhatsmeowLogger("Client", "ERROR", os.Stderr)
 	c.client = whatsmeow.NewClient(deviceStore, logger)
+	c.client.SetMediaHTTPClient(newMediaHTTPClient())
 	// FetchAppStateEvents fails closed without this: recovery snapshots must
 	// return every mutation so wacli can rebuild its own database.
 	c.client.EmitAppStateEventsOnFullSync = true

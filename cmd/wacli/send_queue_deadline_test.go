@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/openclaw/wacli/internal/delegate"
 	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow"
 )
 
 // Regressions for #446: without --send-spacing, a delegated operation still
@@ -274,5 +277,31 @@ func TestDelegateDispatchedDeadlineWarnsAgainstBlindRetry(t *testing.T) {
 	_, err = delegateSend(context.Background(), &rootFlags{storeDir: storeDir, timeout: time.Second}, sendDelegateRequest{Kind: "text"})
 	if err == nil || !strings.Contains(err.Error(), "may still have gone through") {
 		t.Fatalf("error = %v, want retry warning after dispatch", err)
+	}
+}
+
+// whatsmeow reports a message whose socket dropped after its frame was written
+// with an error of its own, long before any deadline.
+func TestDisconnectWarnsAgainstBlindRetryOnceTheMessageIsOut(t *testing.T) {
+	for _, tt := range []struct {
+		action   string
+		mayBeOut bool
+	}{
+		{action: "message send", mayBeOut: true},
+		{action: "message send (retry)", mayBeOut: true},
+		{action: "info query"},
+	} {
+		t.Run(tt.action, func(t *testing.T) {
+			server, caller := net.Pipe()
+			defer caller.Close()
+			dropped := fmt.Errorf("send: %w", &whatsmeow.DisconnectedError{Action: tt.action})
+			go handleSendDelegateConn(t.Context(), server, func(context.Context, sendDelegateRequest) (sendDelegateResponse, error) {
+				return sendDelegateResponse{}, dropped
+			}, newSendDelegateServer(sendSpacing{}).sendSlot, newSendPacer(sendSpacing{}))
+			resp := roundTripDelegate(t, caller, sendDelegateRequest{Version: sendDelegateVersion, Kind: "text", TimeoutMS: 10_000})
+			if resp.OK || strings.Contains(resp.Error, "may still have gone through") != tt.mayBeOut {
+				t.Fatalf("answer = %+v", resp)
+			}
+		})
 	}
 }

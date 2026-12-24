@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openclaw/wacli/internal/app"
@@ -31,9 +32,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// maxSendFileSize is the default upload cap. The whole file is read into memory
-// before upload, so it stays conservative; `send file --max-size-mb` raises it
-// per send up to maxSendFileSizeLimit, WhatsApp's own limit for documents.
+// maxSendFileSize is the default upload cap, a guard against sending a huge file
+// by mistake: uploads stream from disk with constant memory. `send file
+// --max-size-mb` raises it per send up to maxSendFileSizeLimit, WhatsApp's own
+// limit for documents.
 const maxSendFileSize = 100 * 1024 * 1024
 const maxSendFileSizeLimit int64 = 2048 * 1024 * 1024
 const imageThumbnailMaxDimension = 96
@@ -118,70 +120,102 @@ type sendFileOutcome struct {
 	voiceWarning string
 }
 
-func sendFile(ctx context.Context, a interface {
+// uploadedMedia is a message whose file WhatsApp already holds. Only the message
+// is left to send, so it can wait for its turn, or be tried again, without
+// uploading the file a second time.
+type uploadedMedia struct {
+	message      *waProto.Message
+	upload       whatsmeow.UploadResponse
+	mediaType    string
+	mimeType     string
+	name         string
+	caption      string
+	quote        *waProto.ContextInfo
+	meta         map[string]string
+	voiceWarning string
+}
+
+type mediaSendApp interface {
 	WA() app.WAClient
 	DB() *store.DB
-}, to types.JID, filePath string, opts sendFileOptions) (sendFileOutcome, error) {
+}
+
+// uploadFile checks a file, uploads it and builds its message. Whatever refuses
+// the send does so before the upload. The file is streamed from disk: memory
+// stays constant whatever its size.
+func uploadFile(ctx context.Context, a mediaSendApp, to types.JID, filePath string, opts sendFileOptions) (uploadedMedia, error) {
 	mediaAs, err := validateSendFileMediaOptions(opts.mediaAs, opts.ptt)
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 	opts.mediaAs = mediaAs
 	if !opts.ptt && (opts.voice.seconds != 0 || opts.voice.waveform != nil) {
-		return sendFileOutcome{}, fmt.Errorf("a voice note's seconds and waveform need voice-note mode")
+		return uploadedMedia{}, fmt.Errorf("a voice note's seconds and waveform need voice-note mode")
 	}
 
 	maxSize, err := resolveSendFileMaxSize(opts.maxSize)
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
-	data, err := readSendFileDataLimited(filePath, maxSize)
+	file, err := openOutboundMedia(filePath, maxSize)
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
+	}
+	defer file.Close()
+	head, err := file.head(mimeSniffBytes)
+	if err != nil {
+		return uploadedMedia{}, err
 	}
 
 	name := strings.TrimSpace(opts.filename)
 	if name == "" {
 		name = filepath.Base(filePath)
 	}
-	mimeType := detectSendFileMIME(filePath, opts.mimeOverride, data)
+	mimeType := detectSendFileMIME(filePath, opts.mimeOverride, head)
 	if opts.ptt && !isOggOpusMIME(mimeType) {
-		return sendFileOutcome{}, fmt.Errorf("voice notes require OGG Opus audio; got %s", mimeType)
+		return uploadedMedia{}, fmt.Errorf("voice notes require OGG Opus audio; got %s", mimeType)
 	}
 
 	mediaType, uploadType, err := resolveSendMediaType(mimeType, opts.mediaAs)
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 
 	isNewsletter := to.Server == types.NewsletterServer
 	if isNewsletter && opts.ptt {
-		return sendFileOutcome{}, fmt.Errorf("voice-note mode is not supported for channels; omit --ptt to send audio")
+		return uploadedMedia{}, fmt.Errorf("voice-note mode is not supported for channels; omit --ptt to send audio")
 	}
 	if isNewsletter && (strings.TrimSpace(opts.replyTo) != "" || strings.TrimSpace(opts.replyToSender) != "") {
-		return sendFileOutcome{}, fmt.Errorf("quoted file replies are not supported for channels")
+		return uploadedMedia{}, fmt.Errorf("quoted file replies are not supported for channels")
 	}
-	// Quote before uploading, so a message that cannot be quoted is refused
-	// without spending an upload.
-	var replyContext *waProto.ContextInfo
+	var quote *waProto.ContextInfo
 	if !isNewsletter {
-		replyContext, err = buildReplyContextInfo(ctx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
+		quote, err = buildReplyContextInfo(ctx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
 		if err != nil {
-			return sendFileOutcome{}, err
+			return uploadedMedia{}, err
+		}
+	}
+	var picture imageDetails
+	if mediaType == "image" {
+		picture, err = readImageDetails(file, file.size())
+		if err != nil {
+			return uploadedMedia{}, err
 		}
 	}
 
 	var up whatsmeow.UploadResponse
 	if isNewsletter {
-		up, err = a.WA().UploadNewsletter(ctx, data, uploadType)
+		up, err = a.WA().UploadNewsletterReader(ctx, file.stream(ctx), uploadType)
 	} else {
-		up, err = a.WA().Upload(ctx, data, uploadType)
+		if err := checkUploadRoom(file.size()); err != nil {
+			return uploadedMedia{}, err
+		}
+		up, err = a.WA().UploadReader(ctx, file.stream(ctx), uploadType)
 	}
 	if err != nil {
-		return sendFileOutcome{}, err
+		return uploadedMedia{}, err
 	}
 
-	now := time.Now().UTC()
 	msg := &waProto.Message{}
 	voiceMeta := voiceNoteMetadata{}
 	var voiceWarning string
@@ -191,11 +225,7 @@ func sendFile(ctx context.Context, a interface {
 
 	switch mediaType {
 	case "image":
-		imageMsg, err := newImageMessage(up, mimeType, opts.caption, data)
-		if err != nil {
-			return sendFileOutcome{}, err
-		}
-		msg.ImageMessage = imageMsg
+		msg.ImageMessage = newImageMessage(up, mimeType, opts.caption, picture)
 	case "video":
 		msg.VideoMessage = &waProto.VideoMessage{
 			URL:           proto.String(up.URL),
@@ -223,13 +253,35 @@ func sendFile(ctx context.Context, a interface {
 			Title:         proto.String(name),
 		}
 	}
-	attachSendFileReplyContext(msg, replyContext)
+	attachSendFileReplyContext(msg, quote)
 
+	return uploadedMedia{
+		message:   msg,
+		upload:    up,
+		mediaType: mediaType,
+		mimeType:  mimeType,
+		name:      name,
+		caption:   opts.caption,
+		quote:     quote,
+		meta: map[string]string{
+			"name":      name,
+			"mime_type": mimeType,
+			"media":     mediaType,
+			"ptt":       strconv.FormatBool(opts.ptt),
+		},
+		voiceWarning: voiceWarning,
+	}, nil
+}
+
+// send hands the message to WhatsApp and records it in local history.
+func (m uploadedMedia) send(ctx context.Context, a mediaSendApp, to types.JID) (sendFileOutcome, error) {
+	now := time.Now().UTC()
 	var id types.MessageID
-	if isNewsletter {
-		id, err = a.WA().SendProtoMessageWithExtra(ctx, to, msg, up.Handle)
+	var err error
+	if to.Server == types.NewsletterServer {
+		id, err = a.WA().SendProtoMessageWithExtra(ctx, to, m.message, m.upload.Handle)
 	} else {
-		id, err = a.WA().SendProtoMessage(ctx, to, msg)
+		id, err = a.WA().SendProtoMessage(ctx, to, m.message)
 	}
 	if err != nil {
 		return sendFileOutcome{}, err
@@ -245,16 +297,16 @@ func sendFile(ctx context.Context, a interface {
 			Timestamp:     now,
 			FromMe:        true,
 			SenderName:    "me",
-			Text:          opts.caption,
-			MediaType:     mediaType,
-			MediaCaption:  opts.caption,
-			Filename:      name,
-			MimeType:      mimeType,
-			DirectPath:    up.DirectPath,
-			MediaKey:      up.MediaKey,
-			FileSHA256:    up.FileSHA256,
-			FileEncSHA256: up.FileEncSHA256,
-			FileLength:    up.FileLength,
+			Text:          m.caption,
+			MediaType:     m.mediaType,
+			MediaCaption:  m.caption,
+			Filename:      m.name,
+			MimeType:      m.mimeType,
+			DirectPath:    m.upload.DirectPath,
+			MediaKey:      m.upload.MediaKey,
+			FileSHA256:    m.upload.FileSHA256,
+			FileEncSHA256: m.upload.FileEncSHA256,
+			FileLength:    m.upload.FileLength,
 		})
 	} else {
 		// Match text-send and receipt history using the authoritative LID
@@ -276,34 +328,24 @@ func sendFile(ctx context.Context, a interface {
 			SenderName:      "me",
 			Timestamp:       now,
 			FromMe:          true,
-			Text:            opts.caption,
-			QuotedMsgID:     replyContext.GetStanzaID(),
-			QuotedSenderJID: canonicalOutboundQuoteSender(ctx, a.WA(), replyContext.GetParticipant()),
-			MediaType:       mediaType,
-			MediaCaption:    opts.caption,
-			Filename:        name,
-			MimeType:        mimeType,
-			DirectPath:      up.DirectPath,
-			MediaKey:        up.MediaKey,
-			FileSHA256:      up.FileSHA256,
-			FileEncSHA256:   up.FileEncSHA256,
-			FileLength:      up.FileLength,
+			Text:            m.caption,
+			QuotedMsgID:     m.quote.GetStanzaID(),
+			QuotedSenderJID: canonicalOutboundQuoteSender(ctx, a.WA(), m.quote.GetParticipant()),
+			MediaType:       m.mediaType,
+			MediaCaption:    m.caption,
+			Filename:        m.name,
+			MimeType:        m.mimeType,
+			DirectPath:      m.upload.DirectPath,
+			MediaKey:        m.upload.MediaKey,
+			FileSHA256:      m.upload.FileSHA256,
+			FileEncSHA256:   m.upload.FileEncSHA256,
+			FileLength:      m.upload.FileLength,
 		}); err != nil {
 			storeErr = errors.Join(storeErr, fmt.Errorf("message update: %w", err))
 		}
 	}
 
-	return sendFileOutcome{
-		id: id,
-		meta: map[string]string{
-			"name":      name,
-			"mime_type": mimeType,
-			"media":     mediaType,
-			"ptt":       strconv.FormatBool(opts.ptt),
-		},
-		storeWarning: storeErr,
-		voiceWarning: voiceWarning,
-	}, nil
+	return sendFileOutcome{id: id, meta: m.meta, storeWarning: storeErr, voiceWarning: m.voiceWarning}, nil
 }
 
 // warnSendStoreFailure reports a post-delivery local-history failure on the
@@ -386,16 +428,31 @@ func normalizeSendMediaTypeOverride(override string) (string, error) {
 	}
 }
 
-func newImageMessage(up whatsmeow.UploadResponse, mimeType, caption string, data []byte) (*waProto.ImageMessage, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+// imageDetails is what an image message carries beside its file.
+type imageDetails struct {
+	width, height int
+	thumbnail     []byte
+}
+
+func readImageDetails(file io.ReaderAt, size int64) (imageDetails, error) {
+	cfg, _, err := image.DecodeConfig(io.NewSectionReader(file, 0, size))
 	if err != nil {
-		return nil, fmt.Errorf("invalid image data: %w", err)
+		return imageDetails{}, fmt.Errorf("invalid image data: %w", err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, fmt.Errorf("invalid image dimensions: %dx%d", cfg.Width, cfg.Height)
+		return imageDetails{}, fmt.Errorf("invalid image dimensions: %dx%d", cfg.Width, cfg.Height)
 	}
+	details := imageDetails{width: cfg.Width, height: cfg.Height}
+	if cfg.Width <= imageThumbnailMaxPixels/cfg.Height {
+		if thumbnail, err := imageJPEGThumbnail(io.NewSectionReader(file, 0, size)); err == nil {
+			details.thumbnail = thumbnail
+		}
+	}
+	return details, nil
+}
 
-	msg := &waProto.ImageMessage{
+func newImageMessage(up whatsmeow.UploadResponse, mimeType, caption string, details imageDetails) *waProto.ImageMessage {
+	return &waProto.ImageMessage{
 		URL:           proto.String(up.URL),
 		DirectPath:    proto.String(up.DirectPath),
 		MediaKey:      up.MediaKey,
@@ -404,19 +461,21 @@ func newImageMessage(up whatsmeow.UploadResponse, mimeType, caption string, data
 		FileLength:    proto.Uint64(up.FileLength),
 		Mimetype:      proto.String(mimeType),
 		Caption:       proto.String(caption),
-		Height:        proto.Uint32(uint32(cfg.Height)),
-		Width:         proto.Uint32(uint32(cfg.Width)),
+		Height:        proto.Uint32(uint32(details.height)),
+		Width:         proto.Uint32(uint32(details.width)),
+		JPEGThumbnail: details.thumbnail,
 	}
-	if cfg.Width <= imageThumbnailMaxPixels/cfg.Height {
-		if thumbnail, err := imageJPEGThumbnail(data); err == nil && len(thumbnail) > 0 {
-			msg.JPEGThumbnail = thumbnail
-		}
-	}
-	return msg, nil
 }
 
-func imageJPEGThumbnail(data []byte) ([]byte, error) {
-	src, _, err := image.Decode(bytes.NewReader(data))
+// imageDecoding lets one image at a time be held decoded: at
+// imageThumbnailMaxPixels one takes over a hundred megabytes, and a sync process
+// uploads several files at once.
+var imageDecoding sync.Mutex
+
+func imageJPEGThumbnail(r io.Reader) ([]byte, error) {
+	imageDecoding.Lock()
+	defer imageDecoding.Unlock()
+	src, _, err := image.Decode(r)
 	if err != nil {
 		return nil, err
 	}
@@ -487,14 +546,6 @@ func newAudioMessage(up whatsmeow.UploadResponse, mimeType string, ptt bool, met
 	return msg
 }
 
-func readSendFileData(filePath string) ([]byte, error) {
-	return readSendFileDataLimited(filePath, maxSendFileSize)
-}
-
-func readSendFileDataLimited(filePath string, maxBytes int64) ([]byte, error) {
-	return readRegularFileLimitedWithOpener(filePath, maxBytes, openOutboundMedia)
-}
-
 // resolveSendFileMaxSize turns a requested cap (0 = default) into bytes, refusing
 // values WhatsApp would reject anyway.
 func resolveSendFileMaxSize(requested int64) (int64, error) {
@@ -553,7 +604,10 @@ func chatKindFromJID(j types.JID) string {
 	return "unknown"
 }
 
-func detectSendFileMIME(filePath, mimeOverride string, data []byte) string {
+// mimeSniffBytes is all of a file http.DetectContentType looks at.
+const mimeSniffBytes = 512
+
+func detectSendFileMIME(filePath, mimeOverride string, head []byte) string {
 	mimeType := strings.TrimSpace(mimeOverride)
 	if mimeType == "" {
 		// Use filePath for MIME detection, not the display name override.
@@ -565,11 +619,7 @@ func detectSendFileMIME(filePath, mimeOverride string, data []byte) string {
 		}
 	}
 	if mimeType == "" {
-		sniff := data
-		if len(sniff) > 512 {
-			sniff = sniff[:512]
-		}
-		mimeType = http.DetectContentType(sniff)
+		mimeType = http.DetectContentType(head)
 	}
 	if mimeType == "audio/ogg" || mimeType == "application/ogg" {
 		return "audio/ogg; codecs=opus"
