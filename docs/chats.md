@@ -68,8 +68,8 @@ wacli chats cleanup [--days N] [--jid JID] [--dry-run] [--confirm]
 A chat deleted or cleared on the phone or another linked device reaches the store as WhatsApp's `deleteChat` or `clearChat` app-state action, live or caught up by sync:
 
 - Every stored message of the chat at or before the action's message range end (its last message's time, else the action's own time) gets `deleted_at`, the action's time, and `deletion_reason` `chat_deleted` or `chat_cleared`, under the chat's phone-number and LID forms alike. A message already deleted keeps its own deletion, and a later one stays, as it does on the phone.
-- A deleted chat also gets `chats.deleted_at`, the action's time, unless the store already holds a message later than that: a full app-state sync hands over old deletes too. A cleared chat keeps its row as it was.
-- A message later than `chats.deleted_at` stored in that chat clears it again: the chat is back on the phone. Reactions, content-free `(message)` system rows and deleted rows do not count.
+- A deleted chat also gets `chats.deleted_at`, the action's time, and `chats.deleted_through`, the range end, unless the store already holds a message later than the range end: the phone keeps the chat for a message the range did not cover, and a full app-state sync hands over old deletes too. A cleared chat keeps its row as it was.
+- A message later than `chats.deleted_through` clears both columns again, whether it was sent before or after the delete itself: the chat is on the phone with it. Reactions, content-free `(message)` system rows and deleted rows do not count; a `(message)` row counts once its content arrives.
 
 ## Read receipts
 

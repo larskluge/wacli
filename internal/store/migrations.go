@@ -51,6 +51,7 @@ var schemaMigrations = []migration{
 	{version: 33, name: "ordered chat auto-unarchive", up: migrateChatAutoUnarchive},
 	{version: 34, name: "message contacts", up: migrateMessageContacts},
 	{version: 35, name: "chats deleted_at column", up: migrateChatDeletedAt},
+	{version: 36, name: "chats deleted_through column", up: migrateChatDeletedThrough},
 	{version: 40, name: "message content freshness timestamp", up: migrateMessageContentTimestamp},
 	{version: 41, name: "observed WhatsApp Lists", up: migrateLabels},
 	{version: 42, name: "group member labels", up: migrateMemberLabels},

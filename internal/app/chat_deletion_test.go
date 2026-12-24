@@ -80,8 +80,8 @@ func TestSyncRecordsAChatDeletedOrClearedOnAnotherDevice(t *testing.T) {
 	at := chatDeletionBase.Add(10 * time.Minute)
 
 	_, err := a.Sync(context.Background(), SyncOptions{Mode: SyncModeOnce, IdleExit: time.Millisecond, AfterConnect: func(context.Context) error {
-		// Deleted through m1: m2 stays, as it does on the phone. The chat is
-		// recorded deleted all the same: nothing is later than the delete.
+		// Deleted through m1: m2 stays, as it does on the phone, and the chat
+		// with it.
 		f.emit(deleteChatEvent(deleted, at, chatDeletionBase.Add(time.Minute)))
 		// Cleared with no message range: through the event's own time.
 		f.emit(&events.ClearChat{JID: cleared, Timestamp: at, Action: &waSyncAction.ClearChatAction{}})
@@ -93,7 +93,7 @@ func TestSyncRecordsAChatDeletedOrClearedOnAnotherDevice(t *testing.T) {
 	if err := a.appStatePersist.waitIdle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	assertChatDeletion(t, a, deleted, store.MessageDeletionReasonChatDeleted, []bool{true, true, false}, at, at.Unix())
+	assertChatDeletion(t, a, deleted, store.MessageDeletionReasonChatDeleted, []bool{true, true, false}, at, 0)
 	assertChatDeletion(t, a, cleared, store.MessageDeletionReasonChatCleared, []bool{true, true, true}, at, 0)
 }
 
