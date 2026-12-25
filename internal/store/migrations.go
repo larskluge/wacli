@@ -52,6 +52,7 @@ var schemaMigrations = []migration{
 	{version: 34, name: "message contacts", up: migrateMessageContacts},
 	{version: 35, name: "chats deleted_at column", up: migrateChatDeletedAt},
 	{version: 36, name: "chats deleted_through column", up: migrateChatDeletedThrough},
+	{version: 37, name: "media association index", up: migrateAssociationIndex},
 	{version: 40, name: "message content freshness timestamp", up: migrateMessageContentTimestamp},
 	{version: 41, name: "observed WhatsApp Lists", up: migrateLabels},
 	{version: 42, name: "group member labels", up: migrateMemberLabels},
@@ -1049,6 +1050,8 @@ func tableInfoPragma(table string) (string, error) {
 		return `PRAGMA table_info("contacts")`, nil
 	case "groups":
 		return `PRAGMA table_info("groups")`, nil
+	case "hd_media_parents":
+		return `PRAGMA table_info("hd_media_parents")`, nil
 	case "messages":
 		return `PRAGMA table_info("messages")`, nil
 	case "messages_fts":

@@ -189,6 +189,7 @@ type App struct {
 	syncing                   atomic.Bool // Sync holds a connection
 	groupInfo                 groupInfoCache
 	presenceWatch             presenceWatch
+	associationWarnings       sync.Map // links left out, each already warned about
 }
 
 func New(opts Options) (*App, error) {

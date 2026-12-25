@@ -72,8 +72,12 @@ type Button struct {
 }
 
 type Message struct {
-	ParentMsgID     string             `json:",omitempty"`
-	AssociationType string             `json:",omitempty"`
+	// The message's one association: the album it is a part of, with its place
+	// there if WhatsApp gives one, or the standard copy it is an HD upload of.
+	ParentMsgID      string `json:",omitempty"`
+	AssociationType  string `json:",omitempty"`
+	AssociationIndex *int32 `json:",omitempty"`
+
 	Diagnostic      *MessageDiagnostic `json:"diagnostic,omitempty"`
 	MentionedJIDs   []string           `json:"mentioned_jids"`
 	rank            float64

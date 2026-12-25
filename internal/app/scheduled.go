@@ -188,7 +188,7 @@ func (a *App) processScheduled(ctx context.Context, opts SyncOptions, part store
 	history = history || ready.History
 	if history {
 		pm = parsed
-		a.validateHDParent(ctx, &pm)
+		a.validateAssociation(ctx, &pm)
 		options := messageStoreOptions{scheduled: ready, localOnly: opts.standalone, historySync: true, skipOwnReadMark: true}
 		if err := a.storeParsedMessageForSync(ctx, pm, options, limits...); err != nil {
 			a.emitStoreFailed(ready.ID, ready.Chat, err)

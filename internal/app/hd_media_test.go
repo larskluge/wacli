@@ -69,8 +69,8 @@ func TestHDParentRequiresMatchingGroupParticipant(t *testing.T) {
 		{f.LinkedJID(), true, "standard"},
 		{"111@lid", true, ""},
 	} {
-		pm := wa.ParsedMessage{Chat: types.NewJID("123", types.GroupServer), FromMe: tc.fromMe, SenderJID: sender.String(), ParentMsgID: "standard", AssociationType: "HD_IMAGE_DUAL_UPLOAD", HDParentKey: &waCommon.MessageKey{Participant: proto.String(tc.participant)}}
-		a.validateHDParent(t.Context(), &pm)
+		pm := wa.ParsedMessage{Chat: types.NewJID("123", types.GroupServer), FromMe: tc.fromMe, SenderJID: sender.String(), ParentMsgID: "standard", AssociationType: "HD_IMAGE_DUAL_UPLOAD", AssociationKey: &waCommon.MessageKey{Participant: proto.String(tc.participant)}}
+		a.validateAssociation(t.Context(), &pm)
 		if pm.ParentMsgID != tc.want || (pm.AssociationType == "") != (tc.want == "") {
 			t.Errorf("participant %s, own %t: parent %q", tc.participant, tc.fromMe, pm.ParentMsgID)
 		}

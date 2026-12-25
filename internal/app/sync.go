@@ -641,6 +641,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		ResolvePendingRead:       !pm.Edited && readableMessage(pm),
 		ParentMsgID:              pm.ParentMsgID,
 		AssociationType:          pm.AssociationType,
+		AssociationIndex:         pm.AssociationIndex,
 		MentionedJIDs:            pm.MentionedJIDs,
 		ArchiveIncoming:          options.archiveIncoming,
 		ArchiveObservedMS:        options.archiveObservedMS,

@@ -750,18 +750,26 @@ func (a *App) handleStarEvent(ctx context.Context, evt *events.Star) error {
 	return nil
 }
 
-func (a *App) validateHDParent(ctx context.Context, pm *wa.ParsedMessage) {
-	key := pm.HDParentKey
-	if key == nil {
+// validateAssociation drops a link whose key names another chat or author.
+func (a *App) validateAssociation(ctx context.Context, pm *wa.ParsedMessage) {
+	key := pm.AssociationKey
+	pm.AssociationKey = nil
+	if key != nil && (!a.messageKeyChatMatches(ctx, pm.Chat, pm.FromMe, key) || !a.associationAuthorMatches(ctx, pm, key.GetParticipant())) {
+		pm.UnreadAssociation = pm.AssociationType + ": names another chat or author"
+		pm.ParentMsgID, pm.AssociationType, pm.AssociationIndex = "", "", nil
+	}
+	if pm.UnreadAssociation == "" {
 		return
 	}
-	pm.HDParentKey = nil
-	if !a.messageKeyChatMatches(ctx, pm.Chat, pm.FromMe, key) || !a.hdAuthorMatches(ctx, pm, key.GetParticipant()) {
-		pm.ParentMsgID, pm.AssociationType = "", ""
+	// Once for each kind and reason, so that a history sync cannot flood the log.
+	if _, warned := a.associationWarnings.LoadOrStore(pm.UnreadAssociation, true); !warned {
+		a.emitWarning("association_not_kept",
+			"warning: left out the link of a media message to its album or standard copy: "+pm.UnreadAssociation,
+			map[string]any{"association": pm.UnreadAssociation})
 	}
 }
 
-func (a *App) hdAuthorMatches(ctx context.Context, pm *wa.ParsedMessage, participant string) bool {
+func (a *App) associationAuthorMatches(ctx context.Context, pm *wa.ParsedMessage, participant string) bool {
 	if participant == "" {
 		return true
 	}
@@ -813,7 +821,7 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 			return contentReady
 		}
 	}
-	a.validateHDParent(ctx, &pm)
+	a.validateAssociation(ctx, &pm)
 	incrementUnread := a.shouldIncrementLiveUnread(ctx, pm)
 	storeOptions := messageStoreOptions{scheduled: opts.scheduled, localOnly: opts.standalone, incrementUnread: incrementUnread, archiveIncoming: incrementUnread && !pm.Edited && !archiveDisabled, archiveObservedMS: observedArchiveMS, archiveSettingObservedMS: observedSettingMS}
 	stored := false
@@ -1102,7 +1110,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					conversationReady = a.decryptEncryptedReaction(ctx, &pm, evt) && conversationReady
 				}
 			}
-			a.validateHDParent(ctx, &pm)
+			a.validateAssociation(ctx, &pm)
 			if err := a.storeParsedMessageForSync(ctx, pm, messageStoreOptions{skipOwnReadMark: true, historySync: true, privateAliases: privateAliases}, limits...); err == nil {
 				unhandledWarnings.observe(a, pm)
 				a.emitSyncProgress(messagesStored.Add(1))

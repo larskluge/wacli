@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"slices"
 	"strings"
 
 	"go.mau.fi/whatsmeow"
@@ -136,29 +137,46 @@ func extractLocation(m *waProto.Message, pm *ParsedMessage) {
 	}
 }
 
-func extractHDParent(m *waProto.Message, pm *ParsedMessage) {
+// extractAssociation keeps the album a photo or video is a part of, or the
+// standard copy it is another upload of. A message has one association: the
+// second upload of an album part names its standard copy, not the album.
+func extractAssociation(m *waProto.Message, pm *ParsedMessage) {
 	a := m.GetMessageContextInfo().GetMessageAssociation()
 	if a == nil || pm.Media == nil {
 		return
 	}
+	var media []string
+	kind := a.GetAssociationType()
+	switch kind {
+	case waE2E.MessageAssociation_MEDIA_ALBUM:
+		media = []string{"image", "video", "gif"}
+	case waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD:
+		media = []string{"image"}
+	case waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, waE2E.MessageAssociation_HEVC_VIDEO_DUAL_UPLOAD:
+		media = []string{"video", "gif"}
+	default:
+		_, known := waE2E.MessageAssociation_AssociationType_name[int32(kind)]
+		if !known || strings.HasSuffix(kind.String(), "_DUAL_UPLOAD") {
+			pm.UnreadAssociation = kind.String() + ": not a kind wacli reads"
+		}
+		return
+	}
 	parent := a.GetParentMessageKey()
 	id := strings.TrimSpace(parent.GetID())
-	if id == "" || id == pm.ID {
+	switch {
+	case !slices.Contains(media, pm.Media.Type):
+		pm.UnreadAssociation = kind.String() + ": on " + pm.Media.Type
+		return
+	case id == "" || id == pm.ID:
+		pm.UnreadAssociation = kind.String() + ": names no other message"
 		return
 	}
-	switch a.GetAssociationType() {
-	case waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD:
-		if pm.Media.Type != "image" {
-			return
-		}
-	case waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD:
-		if pm.Media.Type != "video" && pm.Media.Type != "gif" {
-			return
-		}
-	default:
-		return
-	}
-	pm.HDParentKey = parent
+	pm.UnreadAssociation = ""
+	pm.AssociationKey = parent
 	pm.ParentMsgID = id
-	pm.AssociationType = a.GetAssociationType().String()
+	pm.AssociationType = kind.String()
+	pm.AssociationIndex = nil
+	if kind == waE2E.MessageAssociation_MEDIA_ALBUM {
+		pm.AssociationIndex = a.MessageIndex
+	}
 }

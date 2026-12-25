@@ -138,7 +138,7 @@ wacli --read-only --json messages list --sender "Ada" --limit 100
 - `--type` accepts `text`, `image`, `video`, `audio`, or `document`. Round video notes are stored as `video`.
 - Shared WhatsApp contact cards are stored as searchable text with contact names and phone numbers when WhatsApp includes a vCard payload, including iPhone cards that group properties as `item1.TEL` and `item1.FN`.
 - Rich responses (including Meta AI text replies) retain visible text from the unified response, with legacy submessages as a fallback. Thinking-status and internal metadata text are excluded. Existing placeholders need message re-delivery or history re-ingestion; this does not change edit identity or protocol-event retention.
-- HD photo and video uploads remain separate rows. Once a matching standard copy from the same sender is present in the chat, the HD row and new webhooks carry `ParentMsgID` and `AssociationType` (`HD_IMAGE_DUAL_UPLOAD` or `HD_VIDEO_DUAL_UPLOAD`). Resolve the parent within the same chat. Older rows need redelivery to acquire the link.
+- Album parts and HD uploads name the message they belong to. See [Albums and HD copies](#albums-and-hd-copies).
 - Shared group history bundles appear as `group-history` media. Use `media download --chat JID --id MSG_ID` to save the bundle. The companion notice has no attachment. Downloading a bundle does not import the messages it contains.
 - Encrypted announcement replies use the original message secret when available. The reply keeps its own identity and references the announcement. If the secret is missing or decoding fails, the unreadable diagnostic records `encCommentMessage:missing_secret` or `encCommentMessage:decrypt_failed` without payload content.
 - Associated-child and group-status-mention wrappers retain their inner text, media, and reply context. Group invitations expose their caption, with the group name as a fallback. These parser fixes apply on re-ingestion; they cannot recover absent payloads or missing decryption keys.
@@ -148,6 +148,30 @@ wacli --read-only --json messages list --sender "Ada" --limit 100
 - Comment payloads retain their inner text or media and their envelope's reply target. Album headers show expected image/video counts; those summaries do not recover missing child captions or undecryptable history.
 - `--starred` restricts list/search results to messages marked as starred by WhatsApp.
 - Time filters accept RFC3339 or `YYYY-MM-DD`.
+
+## Albums and HD copies
+
+WhatsApp sends an album as one message without media, stored as `[Album: 3 images]`, followed by its photos and videos. It sends an HD photo or video twice: a standard copy, then an HD copy. All of them stay separate rows, and each names the one message it belongs to. `messages list`, `search`, `starred`, `context`, `show` and `export` with `--json`, and message webhooks, carry the same three fields:
+
+| Field | Value |
+| --- | --- |
+| `ParentMsgID` | The ID of the album's message or of the standard copy, in the same chat. |
+| `AssociationType` | WhatsApp's own name for the link: `MEDIA_ALBUM` for a part of an album; `HD_IMAGE_DUAL_UPLOAD`, `HD_VIDEO_DUAL_UPLOAD` or `HEVC_VIDEO_DUAL_UPLOAD` for the second upload of a photo or video. |
+| `AssociationIndex` | The part's place in its album, as WhatsApp numbers it. Left out when WhatsApp gives none, and for second uploads. |
+
+A message without such a link has none of the fields.
+
+- A message has one link. The HD copy of an album part names its standard copy, and the standard copy names the album.
+- An album part keeps its link when the album's own message is missing, deleted, or arrives later, so parts with the same `ParentMsgID` in a chat are one album. If the album's message is stored and another person sent it, the link is not shown.
+- An HD link appears once a standard copy of the same media type from the same sender is in the chat. A webhook for an HD copy that arrives first has no link.
+- A message deleted for everyone, deleted for you or purged loses its link.
+- Rows stored before their kind of link was kept need redelivery to get one.
+- Motion photos and other association types have none of the fields. If WhatsApp links a photo or video in a way wacli cannot keep, sync warns `association_not_kept` once for each kind and reason, without message content or identifiers.
+
+```bash
+wacli --read-only --json messages list --chat 120363000000000001@g.us |
+  jq '.data.messages[] | {MsgID, ParentMsgID, AssociationType, AssociationIndex}'
+```
 
 ## Buttons and location pins
 

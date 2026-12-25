@@ -22,6 +22,7 @@ type UpsertMessageParams struct {
 	HistoryDiagnostic        string
 	ParentMsgID              string
 	AssociationType          string
+	AssociationIndex         *int32
 	MentionedJIDs            []string
 	ArchiveIncoming          bool
 	ArchiveObservedMS        int64
@@ -284,7 +285,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		}
 	}
 	if p.ParentMsgID != "" {
-		if err := storeHDParent(tx, p); err != nil {
+		if err := storeAssociation(tx, p); err != nil {
 			return err
 		}
 	}

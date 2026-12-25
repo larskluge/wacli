@@ -82,9 +82,10 @@ type PollAddOptionRef struct {
 
 type ParsedMessage struct {
 	Housekeeping     bool                `json:"-"`
-	HDParentKey      *waProto.MessageKey `json:"-"`
+	AssociationKey   *waProto.MessageKey `json:"-"`
 	ParentMsgID      string              `json:",omitempty"`
 	AssociationType  string              `json:",omitempty"`
+	AssociationIndex *int32              `json:",omitempty"`
 	MemberLabel      *waE2E.MemberLabel  `json:"-"`
 	MentionedJIDs    []string
 	Chat             types.JID
@@ -118,6 +119,9 @@ type ParsedMessage struct {
 	UnhandledPayload string
 	// PartialPayload identifies an unsupported component alongside readable content.
 	PartialPayload string
+	// UnreadAssociation names a link to an album or a standard copy that was
+	// left out, and why. It holds no message content and no identifiers.
+	UnreadAssociation string `json:"-"`
 }
 
 func ParseLiveMessage(evt *events.Message) ParsedMessage {
@@ -282,7 +286,7 @@ func extractWAProto(m *waProto.Message, pm *ParsedMessage) *waProto.Message {
 	}
 	if inner := contentWrapper(m); inner != nil {
 		leaf := extractWAProto(inner, pm)
-		extractHDParent(m, pm)
+		extractAssociation(m, pm)
 		return leaf
 	}
 	if comment := m.GetCommentMessage(); comment.GetMessage() != nil {
@@ -304,7 +308,7 @@ func extractWAProto(m *waProto.Message, pm *ParsedMessage) *waProto.Message {
 	extractReaction(m, pm)
 	extractPlainText(m, pm)
 	extractMedia(m, pm)
-	extractHDParent(m, pm)
+	extractAssociation(m, pm)
 	extractLocation(m, pm)
 	extractContactText(m, pm)
 	extractContacts(m, pm)
