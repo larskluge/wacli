@@ -464,6 +464,11 @@ func (s *sendDelegateServer) handle(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	if err := validateAccountChange(req); err != nil {
+		writeDelegateResult(conn, requestCtx, req, sendDelegateResponse{}, err)
+		return
+	}
+
 	refuse := func() {
 		msg := "request timed out in the send queue before dispatch; it was not sent"
 		if s.pacer.enabled() {
@@ -649,7 +654,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 	case blockKind:
 		return executeDelegatedBlock(ctx, a.WA(), req)
 	case leaveGroupKind:
-		return executeDelegatedLeaveGroup(ctx, a.WA(), a.DB(), req)
+		return executeDelegatedLeaveGroup(ctx, a.WA(), a, req)
 	default:
 		return sendDelegateResponse{}, fmt.Errorf("unsupported send kind %q", req.Kind)
 	}
