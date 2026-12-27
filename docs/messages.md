@@ -161,6 +161,7 @@ WhatsApp sends an album as one message without media, stored as `[Album: 3 image
 
 A message without such a link has none of the fields.
 
+- Albums sent through a running sync are stored the same way: see [Uploads through a running sync](send.md#uploads-through-a-running-sync). Their parts have no `AssociationIndex`.
 - A message has one link. The HD copy of an album part names its standard copy, and the standard copy names the album.
 - An album part keeps its link when the album's own message is missing, deleted, or arrives later, so parts with the same `ParentMsgID` in a chat are one album. If the album's message is stored and another person sent it, the link is not shown.
 - An HD link appears once a standard copy of the same media type from the same sender is in the chat. A webhook for an HD copy that arrives first has no link.

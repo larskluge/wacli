@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -107,6 +108,8 @@ type sendDelegateRequest struct {
 	// spares the daemon its ffprobe or ffmpeg run; each one left out is probed.
 	Seconds  *int64 `json:"seconds,omitempty"`
 	Waveform []int  `json:"waveform,omitempty"`
+	// Album is the album a `file` request's photo or video is a part of.
+	Album *sendAlbum `json:"album,omitempty"`
 	// Block is the state a `block` request asks for: true blocks, false
 	// unblocks. Left out, the request is refused.
 	Block *bool `json:"block,omitempty"`
@@ -464,7 +467,7 @@ func (s *sendDelegateServer) handle(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	if err := validateAccountChange(req); err != nil {
+	if err := cmp.Or(validateAccountChange(req), validateAlbum(req)); err != nil {
 		writeDelegateResult(conn, requestCtx, req, sendDelegateResponse{}, err)
 		return
 	}
@@ -887,6 +890,7 @@ func delegatedSendFileOptions(req sendDelegateRequest) (sendFileOptions, error) 
 		ptt:           ptt,
 		maxSize:       maxSize,
 		voice:         voice,
+		album:         req.Album,
 	}, nil
 }
 
@@ -939,13 +943,20 @@ func uploadRequestedMedia(ctx context.Context, a delegatedFileApp, req sendDeleg
 		if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 			return sendDelegateResponse{}, err
 		}
+		var albumStoreErr error
+		if media.album != nil {
+			var err error
+			if albumStoreErr, err = announceAlbum(ctx, a, to, media.album); err != nil {
+				return sendDelegateResponse{}, err
+			}
+		}
 		outcome, err := sendUploadedMedia(ctx, a, to, media)
 		if err != nil {
 			return sendDelegateResponse{}, err
 		}
 		resp := sendDelegateResponse{OK: true, Sent: true, To: to.String(), ID: outcome.id, File: outcome.meta, VoiceWarning: outcome.voiceWarning}
-		if outcome.storeWarning != nil {
-			resp.StoreWarning = outcome.storeWarning.Error()
+		if storeErr := errors.Join(albumStoreErr, outcome.storeWarning); storeErr != nil {
+			resp.StoreWarning = storeErr.Error()
 		}
 		// The sync process says it too, since a socket client may not, without
 		// breaking its NDJSON event stream.

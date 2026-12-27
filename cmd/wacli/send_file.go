@@ -27,6 +27,7 @@ import (
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -59,6 +60,8 @@ type sendFileOptions struct {
 	// voice is a voice note's length and waveform as the caller measured
 	// them. A part left zero is probed from the file with ffprobe or ffmpeg.
 	voice voiceNoteMetadata
+	// album is the album the file is a part of; nil for a file by itself.
+	album *sendAlbum
 }
 
 type voiceNoteMetadata struct {
@@ -132,6 +135,7 @@ type uploadedMedia struct {
 	quote        *waProto.ContextInfo
 	meta         map[string]string
 	voiceWarning string
+	album        *sendAlbum
 }
 
 // uploadFile checks a file, uploads it and builds its message. Whatever refuses
@@ -173,6 +177,12 @@ func uploadFile(ctx context.Context, a sendApp, to types.JID, filePath string, o
 	mediaType, uploadType, err := resolveSendMediaType(mimeType, opts.mediaAs)
 	if err != nil {
 		return uploadedMedia{}, err
+	}
+
+	if opts.album != nil {
+		if err := checkAlbumPart(to, mediaType); err != nil {
+			return uploadedMedia{}, err
+		}
 	}
 
 	isNewsletter := to.Server == types.NewsletterServer
@@ -248,6 +258,9 @@ func uploadFile(ctx context.Context, a sendApp, to types.JID, filePath string, o
 		}
 	}
 	attachSendFileReplyContext(msg, quote)
+	if opts.album != nil {
+		msg.MessageContextInfo = opts.album.link(to)
+	}
 
 	return uploadedMedia{
 		message:   msg,
@@ -264,6 +277,7 @@ func uploadFile(ctx context.Context, a sendApp, to types.JID, filePath string, o
 			"ptt":       strconv.FormatBool(opts.ptt),
 		},
 		voiceWarning: voiceWarning,
+		album:        opts.album,
 	}, nil
 }
 
@@ -314,7 +328,7 @@ func (m uploadedMedia) send(ctx context.Context, a sendApp, to types.JID) (sendF
 		if err := a.DB().UpsertChat(storedChat.String(), kind, chatName, now); err != nil {
 			storeErr = fmt.Errorf("chat update: %w", err)
 		}
-		if err := a.DB().UpsertMessage(store.UpsertMessageParams{
+		row := store.UpsertMessageParams{
 			ChatJID:         storedChat.String(),
 			ChatName:        chatName,
 			MsgID:           id,
@@ -334,7 +348,11 @@ func (m uploadedMedia) send(ctx context.Context, a sendApp, to types.JID) (sendF
 			FileSHA256:      m.upload.FileSHA256,
 			FileEncSHA256:   m.upload.FileEncSHA256,
 			FileLength:      m.upload.FileLength,
-		}); err != nil {
+		}
+		if m.album != nil {
+			row.ParentMsgID, row.AssociationType = m.album.ID, waE2E.MessageAssociation_MEDIA_ALBUM.String()
+		}
+		if err := a.DB().UpsertMessage(row); err != nil {
 			storeErr = errors.Join(storeErr, fmt.Errorf("message update: %w", err))
 		}
 	}

@@ -632,23 +632,25 @@ func clone(b []byte) []byte {
 }
 
 func extractAlbum(m *waProto.Message, pm *ParsedMessage) {
-	album := m.GetAlbumMessage()
-	if album == nil {
-		return
+	if album := m.GetAlbumMessage(); album != nil && pm.Text == "" {
+		pm.Text = AlbumText(album)
 	}
-	if pm.Text == "" {
-		imgs := album.GetExpectedImageCount()
-		vids := album.GetExpectedVideoCount()
-		switch {
-		case imgs > 0 && vids > 0:
-			pm.Text = fmt.Sprintf("[Album: %d images, %d videos]", imgs, vids)
-		case imgs > 0:
-			pm.Text = fmt.Sprintf("[Album: %d images]", imgs)
-		case vids > 0:
-			pm.Text = fmt.Sprintf("[Album: %d videos]", vids)
-		default:
-			pm.Text = "[Album]"
-		}
+}
+
+// AlbumText is the text an album's own message, sent or received, is stored
+// with: the message holds only how many images and videos to expect.
+func AlbumText(album *waE2E.AlbumMessage) string {
+	imgs := album.GetExpectedImageCount()
+	vids := album.GetExpectedVideoCount()
+	switch {
+	case imgs > 0 && vids > 0:
+		return fmt.Sprintf("[Album: %d images, %d videos]", imgs, vids)
+	case imgs > 0:
+		return fmt.Sprintf("[Album: %d images]", imgs)
+	case vids > 0:
+		return fmt.Sprintf("[Album: %d videos]", vids)
+	default:
+		return "[Album]"
 	}
 }
 

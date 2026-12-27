@@ -765,6 +765,10 @@ func (f *fakeWA) SendProtoMessageWithExtra(ctx context.Context, to types.JID, ms
 	return types.MessageID("msgid"), nil
 }
 
+func (f *fakeWA) SendProtoMessageWithID(ctx context.Context, to types.JID, msg *waProto.Message, id types.MessageID) error {
+	return nil
+}
+
 func (f *fakeWA) SendReaction(ctx context.Context, chat, sender types.JID, targetID types.MessageID, reaction string) (types.MessageID, error) {
 	return types.MessageID("reactionid"), nil
 }

@@ -34,20 +34,24 @@ func (c *Client) SendProtoMessage(ctx context.Context, to types.JID, msg *waProt
 }
 
 func (c *Client) SendProtoMessageWithExtra(ctx context.Context, to types.JID, msg *waProto.Message, mediaHandle string) (types.MessageID, error) {
+	return c.sendProtoMessage(ctx, to, msg, whatsmeow.SendRequestExtra{MediaHandle: mediaHandle})
+}
+
+// SendProtoMessageWithID sends msg under an ID the caller chose, so that a
+// message whose answer was lost can go again as the same message.
+func (c *Client) SendProtoMessageWithID(ctx context.Context, to types.JID, msg *waProto.Message, id types.MessageID) error {
+	_, err := c.sendProtoMessage(ctx, to, msg, whatsmeow.SendRequestExtra{ID: id})
+	return err
+}
+
+func (c *Client) sendProtoMessage(ctx context.Context, to types.JID, msg *waProto.Message, extra whatsmeow.SendRequestExtra) (types.MessageID, error) {
 	c.mu.Lock()
 	cli := c.client
 	c.mu.Unlock()
 	if cli == nil || !cli.IsConnected() {
 		return "", fmt.Errorf("not connected")
 	}
-	if mediaHandle == "" {
-		resp, err := c.sendTrackedMessage(ctx, cli, to, msg)
-		if err != nil {
-			return "", err
-		}
-		return resp.ID, nil
-	}
-	resp, err := c.sendTrackedMessage(ctx, cli, to, msg, whatsmeow.SendRequestExtra{MediaHandle: mediaHandle})
+	resp, err := c.sendTrackedMessage(ctx, cli, to, msg, extra)
 	if err != nil {
 		return "", err
 	}

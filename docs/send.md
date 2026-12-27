@@ -150,6 +150,12 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - Up to four files of at most 100 MiB and two larger ones are uploaded at once; further ones wait. The wait counts toward the request's timeout.
 - An upload that fails, or that its timeout ends, is answered with an error that ends in "it was not sent". From the moment the message itself is handed to WhatsApp the answers are those of any other send, "may still have gone through" included.
 - Programs can send files on the running sync's delegation socket; this is a supported caller contract. The request is `{"version":1,"kind":"file","to":RECIPIENT,"file":PATH,"filename":NAME,"caption":TEXT,"mime":TYPE,"as":"document","max_size_bytes":2147483648,"timeout_ms":7200000}`. `file` is a path the sync process can read. `max_size_bytes` defaults to 100 MiB and cannot exceed 2048 MiB. `timeout_ms` covers the wait, the upload and the message; it defaults to five minutes and has no maximum. Keep the connection open until the answer: closing it before the message is handed to WhatsApp cancels the send.
+- Photos and videos can go out as one album, as WhatsApp's own app sends them. Every file of the album is a `file` request of its own that carries the same `"album":{"id":"3EB00123456789ABCDEF01","images":3,"videos":1}`; there is no command flag for it:
+  - `id` is `3EB0` and 18 upper-case hexadecimal digits. The caller chooses it, new for each album in a chat, and keeps it when it asks for a file again, so that a repeated request, also after a restart, belongs to the same album. `images` and `videos` count the whole album, two or more in all.
+  - The first request sends the album's own message under that ID, after its upload and right before its file; later ones find it in local history and send the file alone. Files arrive in the order they were asked for. A caption or a quote belongs in the first request.
+  - If the album's own message fails or gets no answer in time, its file has not been sent, and the error says "it was not sent". Asking again sends the album's message under the same ID; that WhatsApp then drops a repeat is likely, not proven. A file whose own answer was lost "may still have gone through", as without an album.
+  - Refused before any upload: a malformed `id`, counts below two in all, anything but a photo or video of kind `file` (a document, audio, a sticker), channels and status.
+  - An older sync process ignores `album` and sends each file by itself. Restart `sync --follow` after upgrading.
 
 ## Examples
 
